@@ -1,0 +1,2 @@
+adafruit-blinka>=8,<10
+adafruit-circuitpython-lsm6ds>=4,<5

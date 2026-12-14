@@ -1,0 +1,578 @@
+# ECE5725 Final Project: Original Handwriting Replay
+
+Reconstruct candidate paths from a handwriting photo, then progressively reveal the photo's original ink pixels. This project is separate from `ECE5725FinalProject`; it does not modify that application or require OCR.
+
+## Raspberry Pi Studio
+
+Activate the project environment from a working graphical session on the Pi.
+Use an ordinary dark pen, a fixed camera and plain paper. No marker or model is required.
+
+```bash
+python main.py studio --with-imu --fullscreen
+```
+
+Omit `--with-imu` for camera-only use. Studio requests 640x480 at 30 FPS,
+a 320x240 display and optional 100 Hz IMU polling. Use `--backend opencv`
+for a USB camera. The original `ui` and `record-video` commands remain available.
+
+1. Studio opens a full-screen camera preview with overlaid controls. Position the
+   paper. With the IMU enabled, rest the pen on a stationary table, tap CAL
+   (C or GPIO 22) and wait about 2.4 seconds for CAL OK. CAL samples in memory.
+   New reuses this bias until Studio exits. A failed retry keeps the prior bias.
+   Pick up the pen before Start. Hold it still in your writing grip outside the
+   camera view. Tap Start with your other hand and wait one second for Write now.
+   Start begins file recording. Skipping CAL estimates gyro bias during the hold.
+2. Write, remove your hand and pen, then tap Finish. Keep the camera and paper
+   still until processing starts. Two additional frames confirm the last visible ink.
+3. Playback starts automatically. Tap the mode button (it shows the current mode)
+   to open a list and tap the mode you want. Observed (video + LED) and Fused
+   (LED + IMU) come first, then Photo and Text, then the comparison modes Image,
+   Video and Estimated. A star marks the recommended mode. Switching keeps the same
+   point of the replay. Keys 1-7 pick a mode directly.
+   The top row shows actual capture rates. Play, Replay and the speed control
+   affect playback. New starts another recording. Exit closes the application.
+   Cancel exits Studio. Preview cancellation creates no recording folder.
+   Cancelling during capture retains raw files without creating a replay.
+
+### Adding to an existing page
+
+Existing letters can stay on the page. Keep hands and pen out of view at
+Start until Write now, and again before pressing Finish. Keep the camera,
+lighting and paper fixed. Studio saves the median of five starting frames
+as `page_before.png` and three frames starting at Finish as `page_after.png`.
+The final color photo remains available in Photo mode.
+
+At startup, look for `Studio | Registered ink v3` in the terminal.
+Studio matches patches of old writing to align the starting page with the
+final photo before comparing brightness. It ignores the outer 5% when matching landmarks and estimates shifts, rotation
+and scale changes (up to 15% enlargement with distributed matches), then excludes existing dark strokes and a one-pixel margin.
+Check `results/aligned_before.png` and `page_comparison` in `results/quality.json`.
+Faint edges are recovered around connected stroke cores with local contrast.
+If the original writing cannot be matched reliably, Studio may report
+`Page alignment failed`. Keep the page still and take another recording.
+Large shifts, shadows, occlusion and refocusing can still affect the result.
+Inspect `results/new_ink_difference.png` for the darkening signal (bright means
+newly darkened), and `results/image/ink_mask.png` for accepted ink. All replay
+modes use that mask. Image estimates stroke order from the added shapes.
+Video shows observed ink. Fused estimates timing for the complete mask. Overwriting dark ink
+with equally dark ink may leave no detectable change. If no new ink is found,
+Studio stops instead of replaying the whole page. Older sessions use the
+first five video frames and final photo for comparison.
+
+### Green LED and calibration checks
+
+Run `python main.py studio --fullscreen --with-imu --green-led` to try a
+bright green LED on the pen. Move it over the page before pressing Start.
+Check that the magenta ring follows the light and the display says LED tracked.
+Avoid other green objects. A hidden or overexposed LED may lose tracking.
+Only the display copy carries the ring. Studio saves timestamped marker
+positions and tracking status in `led.csv`. See `led_coverage` and the estimated interval counts in `results/quality.json`. Coverage includes pauses and clear paper.
+The tracker prioritizes a white LED core surrounded by a bright green halo.
+The full-recording coverage includes time outside the frame. When an Estimated
+replay is available, compare `estimated.led_detected` with `estimated.led_frames`
+for its inferred writing interval. This interval depends partly on LED tracking,
+so its detection count is not an independent measure of accuracy.
+To retry an older log, pass `--retrack-led` to `process-session`. The new
+`led.csv` goes in the output folder, leaving the original recording intact.
+With a guided IMU hold and a usable green LED, Fused is preferred.
+After the hold, briefly steady the tip at the start before writing. Keep the
+camera and paper fixed. Clear the view before Finish. No manual offset entry
+is needed. Studio calibrates on each completed take. Changing tilt during
+the take can still shift the inferred tip.
+
+For `fusion.method=led_gyro_tip`, the camera positions anchor a gyro velocity
+map fitted on that recording. A time shift is fitted over +/-150 ms. A 2D
+affine transform aligns the path with the unordered final ink skeleton.
+Distance from ink, rapid crossings and IMU lift candidates gate contact.
+Only adjacent contact samples can timestamp ink. Unmatched ink inherits the
+nearest drawing time. `supported_mask` flags proximity within 8 px at 640 px
+width. This measures fit to the calibration image, not stroke accuracy.
+A single LED cannot verify pressure, retracing or airborne travel over ink.
+Weak fits retain the IMU fallback. See `fusion.tip_fallback_reason`.
+
+In `results/fused/tip.csv`, source 0 is a camera hit, 1 a gyro sample,
+2 a bridged LED dropout and 3 a break. Contact 1 means inferred drawing,
+0 means off-ink and -1 means unknown. Tip speed is in pixels per second.
+Heading runs clockwise from right with downward positive y and is omitted
+at speeds up to 75 px/s. `fusion.lift_candidates_s` lists interior off-ink
+intervals. The transform and median tip minus LED offset are in quality.json.
+
+CAL discards the first 0.4 seconds and collects two seconds of readings.
+It uses a five-sample median, a 95th percentile stability check and a separate
+raw vibration check. The screen shows the failure category and the terminal
+prints the full error. For a missing board module, install
+`python -m pip install -r requirements-imu.txt` in the active Pi environment.
+For I2C errors check the bus, wiring and address. For gyro or acceleration
+errors keep the pen on a steady surface away from button vibrations.
+
+### Observed mode (video ink timing + LED)
+
+Observed is the measured replay: it times each ink pixel by when it appears in
+the video, instead of guessing order from the final image. Per frame it
+removes auto exposure and hand shadows, skips pixels hidden by the hand, the
+pen or the sensor board, and follows the paper, which the hand often pushes by
+20-40 px and which then springs back. Each ink pixel gets a bracket
+[last seen blank, first seen inked]. The LED, shifted by an LED-to-tip offset
+fitted from those brackets, picks the writing moment inside long brackets.
+Long idle gaps are shortened for playback; measured times stay in
+`observed_times` inside `results/observed/video_timing.npz`.
+
+The IMU has two jobs in this mode. First, it paces ink the camera saw appear
+all at once (when the board moved off it) or never saw being written: that
+ink is spread over the preceding interval, more where the pen moved harder.
+Second, it checks the result independently: `observed.imu_check.ratio`
+compares IMU activity around the measured ink times with the average over the
+writing. Above 1 the camera and the IMU agree on when writing happened; below
+0.8 Observed is not recommended and Fused stays the default. In the sample
+recordings the pacing moves times by tens of milliseconds, while the check
+separated a well-tracked take (1.10) from a badly tracked one (0.59).
+
+Observed is off by default because it takes minutes per take on a Pi.
+Turn it on for a Studio session with `--observed`:
+
+```bash
+python main.py studio --fullscreen --green-led --with-imu --ocr on --observed
+```
+
+Without the flag Studio runs exactly as before (Image, Video, Fused,
+Estimated, Photo and Text). To add it later to an already processed recording
+whose video was kept:
+
+```bash
+python -m smart_note observed-replay data/writing_000009
+```
+
+Check `observed.registered_fraction` in `quality.json`. Paper tracking works
+best when the page already holds some older writing. On a blank page, tape the
+paper down or draw a few small dark crosses near its corners so the frames
+have something to align on. Ink that stays under the hand until it leaves,
+with no LED pass over it, is placed just before it was uncovered.
+
+### PiTFT input
+
+For the course Raspberry Pi OS setup with a system-site-packages virtual environment,
+install the input modules once if missing.
+
+```bash
+sudo apt install python3-evdev python3-rpi.gpio
+python main.py studio --fullscreen --input-test
+```
+
+The input test does not open the camera or IMU. A yellow ring should appear at
+the touched position and each button should display its BCM number. Exit with
+Esc, Q or Ctrl+C. The terminal reports the selected touch source and GPIO errors.
+Run the following command to start the integrated workflow.
+
+```bash
+python main.py studio --fullscreen --with-imu
+```
+
+| BCM pin | Preview | Recording | Comparison playback |
+| --- | --- | --- | --- |
+| 17 | Start | Ignored | Play or pause (pick, with the list open) |
+| 22 | CAL with IMU | Finish | Replay (pick, with the list open) |
+| 23 | Exit | Cancel and exit | Exit (close, with the list open) |
+| 27 | Toggle overlay | Toggle overlay | Open mode list, then next item |
+
+Buttons use active-low inputs with pull-ups. Use `--no-gpio` to disable them.
+During preview or recording, tap the image above the buttons to hide them.
+Tap again to show them. Space or Enter activates Start or Finish, H toggles
+the overlay, and Esc cancels. The preview fills the screen, cropping the sides
+or top and bottom only for mismatched aspect ratios. Saved footage retains
+the original camera framing without controls.
+
+Studio tries PIGAME_TS or /dev/input/touchscreen, then recognized Linux
+touchscreen names, then SDL. Direct evdev defaults to a 270-degree
+coordinate transform matching the earlier course project's rotated and
+mirrored layout. Test `--touch-rotation 90`, `0`, or `180` if needed.
+Use `--touch-device /dev/input/eventN` for a specific touchscreen or
+`--touch-device sdl` for desktop-managed pointer events. The rotation setting
+only applies to direct evdev. Check permissions on the input device and
+GPIO if startup reports access errors. These options apply to Studio including
+its comparison player. The separate legacy record-video command keeps its
+original immediate recording and manual annotation behavior.
+
+### Session numbering and OCR
+
+Studio creates `data/writing_000001`, `data/writing_000002` and so on.
+The next number follows the highest existing numeric folder. Older random
+identifiers stay unchanged. `data/latest.txt` holds the latest numbered take
+that saved a final photo. Camera metadata includes a UTC start time.
+The recording, logs, IMU, marker data and results share the same directory.
+
+Tap **OCR** below the replay or press **F2** to open the multiline editor.
+Playback pauses while the editor is open. Use a keyboard connected to the Pi
+to type, and tap the field or use the arrow keys to place the cursor.
+Enter inserts a line break. Long lines wrap on screen without adding extra
+newlines to the saved text. Use the on-screen arrows to move between rows.
+**Save**, Ctrl+Enter or GPIO 17 saves the correction. **Cancel**, Escape or GPIO 23
+discards the draft. The replay then returns to the same position.
+If recognition is unavailable, the field accepts a manual transcript.
+Studio stores edits in `results/ocr_corrected.txt` and preserves the original
+model output and handwriting. Replay uses the correction when reopened.
+
+The standalone HTML replay has its own **OCR** button. Edits saved in the
+browser stay local to that browser and page. Use **Download .txt** to keep
+a portable copy, especially if local storage is blocked.
+
+Install the optional local OCR engine in the Pi environment once.
+
+```bash
+python -m pip install -r requirements-ocr.txt
+python main.py studio --fullscreen --with-imu --green-led --ocr on
+```
+
+By default, Studio and process-session use RapidOCR if installed. Pass
+`--ocr off` to skip it. RapidOCR detects text boxes on a full-size page containing
+only the new ink. Studio groups nearby boxes into rows and sorts each row
+from left to right, following the original Pi app. A single detected box
+uses the complete ink crop for recognition. Low-confidence results can
+also be retried with faint stroke edges. See `results/ocr_input.png`,
+`results/ocr.txt` and `results/ocr.json`. Model scores do not measure
+transcription accuracy. Failure leaves the replay available. In Fused mode a confident single-line result can suggest where to check
+for a repeated stem or a connected letter. The mask still comes from the photo.
+
+Estimated appears for a wide line with a sustained left-to-right LED pass,
+a possible pen tap, usable IMU activity and delayed camera observations.
+It uses the order proposed by Image and sets its pace using 65% normalized
+LED travel and 35% cumulative IMU activity. Sustained stillness gates both contributions. The weights are heuristic.
+The start and end are estimates. Inspect Video to compare measured visibility. `video_coverage` divides confirmed pixels by all extracted ink,
+including faint edges. It cannot measure how much of the real word was found.
+
+For a named first run use
+`--out data/trial_01`. Reprocess an existing fixed-view recording with a saved
+final photo in a fresh output directory using the following command.
+
+```bash
+python main.py process-session data/trial_01 --out data/comparison_01
+python main.py replay data/comparison_01/video
+```
+
+Studio saves comparisons under `results/`. Reprocess with `--no-led` to
+ignore the saved marker log, or `--retrack-led` to detect it again.
+Existing saved results are unchanged until a new output directory is built.
+
+- Image follows centerline order. The total duration comes from the IMU
+  writing interval when available, otherwise from path length at 240 pixels/s
+  with a 350 ms minimum. Adjacent graph segments have no fixed pause.
+- Video preserves observed per-pixel times in `reveal_times` and estimated
+  cross-section timing in `stroke_times`. Unconfirmed ink remains hidden.
+- Fused uses LED and gyro tip timing when available. Its fallback maps the entire image path onto integrated IMU activity. The window
+  uses candidate impacts and sustained motion, with an activity-only fallback.
+  Activity is smoothed over about 80 ms. Dips shorter than 120 ms are bridged.
+  Longer quiet intervals stop the pen. The LED and video visibility timestamps
+  have no effect on the result. Missing video is supported when both page
+  references and the final photo are saved alongside frame and IMU logs.
+- Estimated uses the LED pass within the motion interval when the line and
+  visibility checks pass. Both Fused and Estimated mark all reconstructed
+  pixels in `estimated_mask` in `video_timing.npz`. Their timing is inferred.
+  Estimated and the IMU fallback retain Image's proposed order.
+- Photo displays the final camera image. OCR shows the recognized line.
+
+The PiTFT skips initial idle time. File timestamps use the recording clock
+except for Image, which starts at zero. `fusion.without_video_time` counts
+ink with no matching video time. `fusion.pauses_s` lists inferred rests.
+Sensor validation or insufficient movement can disable Fused and Estimated.
+Consult `fusion.reason` for details.
+
+On normal capture completion, `quality.json` reports target and actual rates,
+95th percentile and maximum gaps, approximate missed sampling slots, and
+when available, the first IMU timestamp minus the first video timestamp and
+their overlap. Missing slots are estimates from timestamp gaps. Host arrival
+times cannot measure exposure latency or prove actual dropped frames.
+The capture report describes input readiness. The results report adds ink
+coverage and fusion outcomes.
+
+### Studio IMU processing
+
+Studio keeps raw samples in `imu/imu.csv` and records the calibration in
+`imu/metadata.json`. A failed hold or any IMU gap above 50 ms disables fusion
+for that take. Video replay remains available. Check `fusion.reason` in
+`results/quality.json` and retry with a steady grip.
+
+Offline processing resamples on a uniform clock, subtracts gyro bias, tracks
+tilt with a complementary filter and removes gravity. A forward-backward
+second-order Butterworth filter smooths acceleration at 4 Hz. After integration,
+a 0.15 Hz high-pass filter limits velocity drift. Use `--imu-filter light`
+(0.075 Hz), `strong` (0.30 Hz), or `lowpass_only` (no high-pass) to compare.
+Use `--gyro-only` to disable accelerometer tilt correction.
+
+`results/imu_filtered.csv` contains linear acceleration, corrected gyro,
+estimated velocity, relative displacement and activity on original timestamps.
+The Z axis for translation points up. Horizontal axes have no page calibration.
+Impact and lift candidates use -1 for unknown, 1 for contact and 0 for lifted.
+They are diagnostics. Fused uses filtered acceleration changes, gyro and
+activity-gated horizontal speed to refine timing. Video supplies ink locations.
+Older recordings without a guided hold keep their original activity calculation.
+
+With usable sensor rows, `motion.csv` contains acceleration change magnitude,
+gyro magnitude, angular travel over the last 100 ms, dimensionless activity,
+quiet/moving/unknown labels, and rotation candidates. The experimental thresholds
+are tuned for approximately 100 Hz. The moving label does not establish contact.
+Angular travel integrates gyro magnitude and does not give absolute heading.
+Integrated motion can drift and does not establish the physical tip path.
+
+## Other video replay workflows
+
+The camera can now record the writing process and track a green tip marker using classical OpenCV. Speed and movement direction are calculated from timestamped positions. Contact is explicitly labeled; lost/unknown intervals are preserved. The final photo is replayed with the observed timing.
+
+Read [VIDEO_REPLAY.md](VIDEO_REPLAY.md) for recording, contact controls, calibration, and the complete no-learning workflow. A prepared example is available with `python -m smart_note replay data/video_demo/replay`. To keep an ordinary pen with no marker, use the markerless `ink-replay` command, which times each ink pixel by when it first appears in the video (example: `python -m smart_note replay data/video_ink_demo/replay`).
+
+## Start here
+
+Use Python 3.10 or newer for a new environment. The core code also supports Python 3.9.
+
+```bash
+cd ECE5725FinalProjectReplay
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m smart_note demo --out data/my_demo
+python -m smart_note replay data/my_demo/replay
+```
+
+A prepared synthetic example is already in `data/demo/replay` in this workspace. It is a software example, not evidence from a real handwriting experiment.
+
+The dependency file uses headless OpenCV because pygame provides the window. Avoid installing multiple OpenCV wheel variants in the same environment.
+
+Read [TESTING.md](TESTING.md) for the first hardware session and [DATASET.md](DATASET.md) for collection and model training.
+
+## Implemented features
+
+- Otsu or adaptive ink extraction, component filtering, optional crop and downscaling.
+- Topology-preserving skeleton thinning and graph traversal for endpoints, junctions, loops, and dots.
+- Editable candidate path order and direction; annotated `stroke_order.png` for inspection.
+- Original-color ink reveal, play/pause/restart, speed control, and PNG frame export.
+- Optional IMU activity-based replay timing, explicitly a heuristic.
+- ISM330DHCX recording with SI units, monotonic timestamps, START/DONE events, and fault-preserved output.
+- Raspberry Pi Picamera2 or OpenCV USB camera capture.
+- A 320x240 pygame interface for Record / Stop / Capture / Build / Play / Replay / Speed.
+- Absolute-pointer/tablet ground-truth collection synchronized to the IMU host clock.
+- Optional supervised 1D CNN displacement and pen-state training, inference, session-held-out validation, and trajectory evaluation.
+- Experimental affine-calibrated image/IMU path ordering with a backup of the previous paths.
+
+## Build from your own handwriting
+
+Write one large `L`, `C`, or `S` in dark ink on plain white paper. Photograph the paper straight on and crop tightly around the character.
+
+```bash
+python -m smart_note build handwriting.jpg --out data/my_L
+python -m smart_note replay data/my_L --duration 4
+```
+
+For a cluttered photo, specify the crop in original image coordinates:
+
+```bash
+python -m smart_note build handwriting.jpg --out data/my_L_cropped \
+  --crop 100 80 600 500 --threshold adaptive --min-area 8
+```
+
+The crop is `X Y WIDTH HEIGHT`. The default maximum output dimension is 1200 pixels. Use `--max-size` to change it. Paths use processed-image pixels; `crop_xywh` and `scale_xy` in `strokes.json` record the transform back to the photo.
+
+Each output directory contains:
+
+| File | Meaning |
+| --- | --- |
+| `source.png` | Cropped/resized photo used by replay |
+| `ink_mask.png` | Selected ink pixels, white on black |
+| `skeleton.png` | One-pixel candidate centerlines |
+| `strokes.json` | Paths, order, direction overrides, and processing metadata |
+| `stroke_order.png` | Path IDs, red starts, and green initial-direction arrows |
+
+Outputs are created in new directories. Existing experiment directories are rejected rather than overwritten. The `order` and `align` commands intentionally edit the selected `strokes.json`.
+
+## Adjust stroke order
+
+Inspect `stroke_order.png`. If IDs are 0, 1, and 2:
+
+```bash
+python -m smart_note order data/my_L --ids 2 0 1 --reverse 0
+```
+
+Supply every existing ID exactly once. `--reverse` refers to IDs, not positions in the order. Omitting it clears previous direction overrides. The annotated preview shows the original extraction order; the JSON and replay use the edited order. You can also edit the `order` and `reverse` arrays directly. Keep coordinates inside the original ink mask.
+
+A graph edge is not necessarily one physical pen stroke. Intersections may split one stroke into several paths. Closed-loop starts and directions are ambiguous. Manual ordering is the reliable baseline for the first demonstration.
+
+## Replay and export
+
+```bash
+python -m smart_note replay data/my_L --duration 5 --size 640 480
+python -m smart_note export data/my_L --out data/my_L_frames --duration 5 --fps 15
+```
+
+`--duration` is total drawing time; a 0.15-second gap is added between candidate paths. Space toggles playback, R restarts, and Esc or Q closes the window. The speed button cycles through 0.25x, 0.5x, 1x, 2x, and 4x.
+
+Optional motion timing:
+
+```bash
+python -m smart_note replay data/my_L --imu data/sample_001/imu.csv
+```
+
+This maps image progress onto the recording's activity profile, preserving low-motion intervals approximately. The recording duration replaces `--duration`. It does not infer contact, actual velocity, or true stroke order. Rotation and pen-up motion also contribute to activity. Raw IMU data is never double-integrated into an asserted physical trajectory.
+
+## Raspberry Pi setup
+
+Use the Pi's existing working PiTFT/display configuration. This project does not change boot overlays, display drivers, or touch calibration.
+
+For Picamera2, use the Raspberry Pi OS package and a virtual environment that can access system packages:
+
+```bash
+sudo apt update
+sudo apt install python3-venv python3-picamera2
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt -r requirements-imu.txt
+```
+
+Enable I2C using the Pi's configuration utility if it is not already enabled. This implementation expects ISM330DHCX, identity register `0x6b`, at address `0x6a` by default. Use `--address 0x6b` only if that is your module's bus address. The device identity value and I2C address are different concepts. Accelerometer range is 4 g, gyro range 500 degrees/second, and device ODR 104 Hz. Returned values are m/s^2 and rad/s; polling defaults to 100 Hz.
+
+```bash
+python -m smart_note ui --fullscreen --size 320 240 --session-id round_01
+```
+
+Tap Record, write the character, tap Stop, then Capture, Build, and Play. Capture waits for exposure to settle; Build performs image extraction in a worker so the interface remains responsive. The UI processes the full photo; use the CLI crop option for precise selection. Camera capture does not run while recording. Use the CLI for learning and experimental fusion.
+
+On desktop, use `--camera opencv` for a USB camera. For replay only, no sensor or camera packages are needed. pygame requires a working SDL display backend; modern Pi OS configurations should run from an active desktop/KMS display. Do not assume legacy framebuffer environment variables alone configure an unconfigured PiTFT.
+
+Standalone capture:
+
+```bash
+python -m smart_note record --out data/sample_001 --session-id round_01 --label L --seconds 8
+python -m smart_note photo --out data/sample_001/handwriting.jpg
+python -m smart_note build data/sample_001/handwriting.jpg --out data/sample_001/replay
+```
+
+Omit `--seconds` to stop with Ctrl+C. Data uses one monotonic host origin. Samples timestamp the start of sequential sensor reads, not a hardware FIFO timestamp. Raw acceleration retains gravity. See `metadata.json` for observed sampling rate and status.
+
+## Project structure
+
+```text
+smart_note/
+  cli.py                    Command-line dispatch
+  pipeline.py               Image artifacts, reload, and export
+  capture/
+    record_imu.py           ISM330DHCX and fault-preserving CSV recorder
+    capture_photo.py        Picamera2 and USB camera still capture
+    ground_truth.py         Calibrated pointer/tablet plus synchronized IMU
+  vision/
+    extract_ink.py          Thresholding and NumPy skeleton thinning
+    extract_strokes.py      Skeleton graph paths and manual ordering
+  replay/
+    replay_engine.py        Original pixel ownership and reveal times
+    pitft_ui.py             Desktop/Pi touchscreen interface
+  models/
+    dataset.py              CSV validation and synchronized resampling
+    trajectory.py           Optional CNN training and prediction
+    align_to_image.py       Experimental calibrated candidate ordering
+    evaluate.py             Trajectory metrics and overlay
+```
+
+## Verification and limitations
+
+Run software checks with:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+The PyTorch smoke test is skipped when PyTorch is absent. Install `requirements-ml.txt` on the training computer to enable it. See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the checks actually run in this workspace.
+
+The software is implemented, but hardware performance and scientific reconstruction quality require your experiments. No trained model or measured accuracy is supplied. CNN training needs paired trajectories, matching sensor mounting and coordinate calibration. Affine calibration is supplied explicitly; alignment is a nearest-path baseline, not DTW or globally optimized fusion.
+
+Replay assigns each ink pixel to its nearest centerline point. This preserves the processed photo's final ink and avoids a broad circular reveal brush. At overlapping strokes, the photo cannot identify which ink belongs to which pass, so crossing order can still be wrong. Final ink coverage does not validate stroke order or timing. Thresholding can lose faint ink or include paper texture; inspect the mask first. Crop/resizing changes the original photo resolution. The image-only route does not infer full-page writing order. The video route adds explicit projective mapping and colored tip-proxy tracking; it does not automatically detect physical contact, solve hand occlusion, or estimate the true 3D tip from a distant marker.
+
+## Offline LED motion study
+
+See `data/led_study/LED-Motion.html` for the three-take experiment.
+Run the analysis on the existing processed takes with the following command.
+
+```bash
+python -m smart_note.replay.led_experiment --root data/replay_comparison --out data/new_led_study
+```
+
+The command produces per-word CSV, JSON and NumPy files. The interactive
+page is a snapshot of the original experiment. The code uses the three
+manually selected time windows in `led_experiment.py` and expects the
+`full/` subfolder of each word, including retracked LED and filtered IMU.
+It does not alter Studio defaults.
+
+Each trial estimates a clock offset and a regularized linear map from the
+other two recordings. Three gyro channels (rad/s) map to camera-plane
+velocity (px/s). Integrating that velocity between LED detections and
+distributing endpoint error over elapsed time keeps observed LED positions
+fixed. The system marks gaps longer than 150 ms as breaks. The 24 Hz
+comparison averages sensor channels in bins before fitting a separate map.
+No model is fit to the tested word for the withheld-frame metrics.
+The method and manually selected windows were explored on these same
+three recordings, so this is a pilot study.
+
+`validation.csv` compares gyro-only velocities with camera velocities.
+`path.csv` contains the interpolated marker and page-plane estimates.
+The positive x axis points right and positive y points down. Angles are
+clockwise from positive x. The direction test skips reference speeds at or
+below 75 px/s. The speed and position errors are mean absolute speed
+difference and mean Euclidean distance. Heading error is the median unsigned
+angle between velocity vectors. The test withholds each eligible frame
+individually, preserving both neighbors.
+
+A separate affine fit aligns the trajectory with unordered ink skeleton
+pixels. The nearest passage supplies each ink pixel's time without reading
+the Image stroke order. `path.npz` includes those estimates and distances.
+The eight-pixel support threshold only measures spatial agreement with
+the same ink used for registration. A single light cannot establish pen
+contact. Repeated passes may share ink, and the display shows it once.
+
+### White-paper replay and closed turns
+
+Fused checks enclosed ink regions for a matching turn in the LED and gyro
+path. It compares both directions and possible starting points by distance
+along the curve. A matching turn can recover a short false lift (up to
+100 ms). A tracking break or a longer lift blocks that correction.
+`fusion.closed_turns` records the inferred times and direction. In tip.csv,
+`raw_distance_px` is the distance to the skeleton before loop correction.
+Spatial agreement after fitting cannot validate the true contact sequence.
+
+Export one or more processed session directories with a complete fused
+timeline. The HTML player runs offline. Press Play to start on blank paper,
+or use a slow-motion button to review a detected turn.
+
+```bash
+python3 -m smart_note.replay.paper data/writing_000003/results --out Replay.html
+```
+
+### Pen passes and ink weight
+
+With `fusion.playback=centerline_passes`, nearby LED observations provide
+time and direction cues for joined centerlines. The player schedules one pass
+at a time, assigning the width of each stroke to its centerline. Short
+branches, crossings, bowl exits and descender returns use geometric
+heuristics. The resulting order and local speed are estimates. Closed turns
+store playback times separately from the measured tracking window.
+
+The paper player and Studio use local contrast to soften faint camera edges.
+The Ink weight control changes display opacity without modifying the
+recording, OCR input or stored ink mask. A camera image alone cannot
+establish the physical width of the pen nib.
+
+
+### Connected handwriting and return passes
+
+Studio uses the normal `--with-imu --green-led --ocr on` options.
+A brief apparent lift may be reclassified as drawing if a continuous
+LED track reverses near one ink component and the mapped gyro agrees.
+See `fusion.contact_bridges`, `drawing_intervals_s` and `lift_candidates_s`.
+These describe inferred motion, not measured pressure.
+
+An ASCII word scored at least 0.82 can propose lowercase p, l and final y
+regions. Stem geometry and a sensed vertical reversal must also match.
+The character locations are approximate. See `fusion.joined_passes` for
+the accepted regions and timing. Other characters keep ordinary fusion.
+An unavailable or uncertain transcript leaves the sensor workflow usable.
+
+In fused/video_timing.npz, optional return_times and first_share store the
+second reveal time and initial fraction of the ink for each pixel. A return
+adds the remaining density. This is a two-pass estimate, not a pressure
+measurement. Both passes stay within the captured ink mask. No missing
+portion of a closed letter is supplied by a font. A flattened or open
+loop in the source may remain flattened or open in the final frame.

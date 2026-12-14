@@ -1,0 +1,349 @@
+"""Touch-friendly desktop/Pi UI; blocking hardware jobs run outside the UI loop."""
+from pathlib import Path
+from queue import Queue, Empty
+import threading
+import json
+from uuid import uuid4
+import cv2
+import numpy as np
+
+
+def focus_view(engine, frame, paper=False):
+    """Display-only crop and contrast boost. Keep exported ink unchanged."""
+    x,y,w,h = cv2.boundingRect(engine.mask.astype(np.uint8))
+    if paper:
+        from .paper import ink_density
+        if not hasattr(engine, '_paper_ink'):
+            density = ink_density(engine.image, engine.mask)
+            engine._paper_ink = (255-density[:,:,None]*np.array([208,222,230])).astype(np.uint8)
+        visible = engine.mask & (engine.reveal_times<=engine.position)
+        frame[visible] = engine._paper_ink[visible]
+        if hasattr(engine,'return_times'):
+            light = visible & (engine.return_times>engine.position) & (engine.first_share<1)
+            frame[light] = 255-(255-frame[light])*engine.first_share[light,None]
+    pad = max(8, round(max(w,h)*.12))
+    view = frame[max(0,y-pad):y+h+pad,max(0,x-pad):x+w+pad]
+    return view if paper else np.clip(255 - (255-view.astype(np.int16))*3,0,255).astype(np.uint8)
+
+
+REPLAY_MODES = ('observed', 'fused', 'image', 'video', 'estimated')
+# Short names for the mode button, which shows the current choice.
+MENU_SHORT = dict(observed='Observed', fused='Fused', photo='Photo', ocr='Text',
+                  image='Image', video='Video', estimated='Estimated')
+
+
+def menu_text(name, report):
+    """One line per mode in the selection list: what it shows and which sensors it uses."""
+    method = report.get('fusion', {}).get('method')
+    imu = report.get('observed', {}).get('imu_used')
+    detail = dict(observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
+                  image='order guessed from photo', video='old video timing',
+                  estimated='LED + IMU, line estimate',
+                  fused='LED + IMU' if method == 'led_gyro_tip' else 'IMU timing')[name]
+    star = ' *' if report.get('preferred_mode') == name else ''
+    return f'{MENU_SHORT[name]}{star}  -  {detail}'
+
+
+def menu_rects(count, width, bottom, top=26, max_h=26):
+    """Selection list over the replay area; the button rows below stay usable."""
+    import pygame
+    step = max(16, min(max_h, (bottom - 6 - top) // max(count, 1)))
+    left = 6
+    return [pygame.Rect(left, top + i*step, width - 2*left, step - 2) for i in range(count)]
+
+
+def start_comparison(engine):
+    engine.restart()
+    visible = engine.reveal_times[engine.mask]
+    visible = visible[np.isfinite(visible)]
+    if len(visible):
+        engine.position = max(0.,float(visible.min())-.15)
+
+
+
+def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
+        camera_backend='picamera2', address=0x6A, session_id='session_01', duration=5., imu=None, comparison=None, controls=None):
+    import pygame
+    from .transcript import edit, read_text, transcript_root, wrap_rows
+    from ..pipeline import load_engine, build
+    from ..capture.record_imu import ISM330Reader, record_session
+    from ..capture.capture_photo import capture_photo
+
+    pygame.init()
+    screen = pygame.display.set_mode(size, pygame.FULLSCREEN if fullscreen else 0)
+    pygame.display.set_caption('Original Ink Replay')
+    font = pygame.font.Font(None, 18)
+    clock = pygame.time.Clock()
+    engine = load_engine(folder, duration, imu=imu) if folder else None
+    status = 'Ready' if engine else 'Record or load a photo with the CLI'
+    text_root = comparison or (transcript_root(folder) if folder else None)
+    if comparison:
+        replays = [name for name in REPLAY_MODES if (comparison/name/'strokes.json').exists() and
+                   (name == 'image' or (comparison/name/'video_timing.npz').exists())]
+        report = json.loads((comparison/'quality.json').read_text())
+        transcript = read_text(text_root, report)
+        # Menu order: measured and IMU replays first, then the page, then comparisons.
+        main = [m for m in replays if m in ('observed','fused')]
+        modes = main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
+        fallback = replays[0] if replays else 'photo'
+        fps = report['camera']['actual_hz']
+        hz = report.get('imu', {}).get('actual_hz')
+        rates = f'{fps:.1f} fps'
+        if hz is not None:
+            rates += f' | {hz:.1f} Hz'
+        if 'fused' not in modes and report.get('imu_status') not in ('disabled', None):
+            rates += ' | No fusion'
+        preferred = report.get('preferred_mode',fallback)
+        selected = modes.index(preferred if preferred in modes else fallback)
+        coverage = report.get('video_coverage',0.)
+        def mode_label(name):
+            if name=='fused' and report.get('fusion',{}).get('method')=='image_imu_activity':
+                return f"Fused | IMU estimate {report['fusion']['span_s']:.2f}s"
+            if name=='fused' and report.get('fusion',{}).get('method')=='led_gyro_tip':
+                return f"Fused | LED + IMU | {report['fusion']['span_s']:.2f}s"
+            if name=='estimated':
+                return 'Estimated | LED + IMU'
+            if name=='observed':
+                info = report.get('observed',{})
+                ratio = (info.get('imu_check') or {}).get('ratio')
+                imu = f' | IMU check {ratio:.2f}' if ratio is not None else ''
+                return f"Observed | paper {info.get('registered_fraction',0):.0%}{imu}"
+            if name=='video':
+                return f'Video | Timed ink {coverage:.0%} | {fps:.1f} fps'
+            if name=='ocr':
+                return 'OCR | Tap OCR to edit'
+            return name.title()+' | '+rates
+        engines = {}
+        def mode_engine(name):
+            # Decoding PNG and timing files is slow on a Pi; load each mode once.
+            if name not in engines:
+                engines[name] = load_engine(comparison/name)
+            return engines[name]
+        engine = mode_engine(modes[selected])
+        start_comparison(engine)
+        status = mode_label(modes[selected])
+    menu_open, highlight = False, 0
+
+    def choose(index):
+        """Switch mode, keeping the same share of the replay so modes compare at one moment."""
+        nonlocal selected, engine, status
+        selected = index
+        if modes[selected] in ('photo','ocr'):
+            engine.playing = False
+        else:
+            share = engine.position/engine.duration if engine.duration else 0.
+            playing = engine.playing
+            engine = mode_engine(modes[selected])
+            start_comparison(engine)
+            if share > 0:
+                engine.position = max(engine.position, share*engine.duration)
+                engine.playing = playing
+        status = mode_label(modes[selected])
+    session = None
+    photo = None
+    busy = None
+    worker = None
+    queue = Queue()
+    stop = threading.Event()
+    error_text = ''
+    speeds = [.25, .5, 1., 2., 4.]
+
+    def launch(kind, job):
+        nonlocal busy, worker, status, error_text
+        busy, status, error_text = kind, kind, ''
+        def execute():
+            try:
+                queue.put((kind, job(), None))
+            except Exception as exc:
+                queue.put((kind, None, f'{type(exc).__name__}: {exc}'))
+        worker = threading.Thread(target=execute, daemon=False)
+        worker.start()
+
+    def new_session():
+        from ..studio import next_recording
+        return next_recording(Path(data_root))
+
+    def record_job():
+        reader = ISM330Reader(address)
+        try:
+            return record_session(reader.read, session, stop=stop.is_set, session_id=session_id)
+        finally:
+            reader.close()
+
+    running = True
+    try:
+        while running:
+            elapsed = clock.tick(30) / 1000.
+            try:
+                kind, result, error = queue.get_nowait()
+                busy = None
+                if error:
+                    error_text, status = error, 'Error - see terminal'
+                    print(error, flush=True)
+                elif kind == 'Recording':
+                    status = f"Saved {result['samples']} samples ({result['status']})"
+                    if result.get('error'):
+                        print(result['error'], flush=True)
+                elif kind == 'Capturing':
+                    photo, status = Path(result), 'Photo saved - press Build'
+                elif kind == 'Building':
+                    engine, status = result, 'Replay ready'
+                    text_root = destination
+            except Empty:
+                pass
+            width, height = screen.get_size()
+            button_w = width // 3
+            button_h = 32
+            controls_y = height - 2 * button_h
+            labels = ['Stop' if busy == 'Recording' else 'Record', 'Capture', 'Build',
+                      'Pause' if engine and engine.playing else 'Play', 'Replay',
+                      f'{engine.speed:g}x' if engine else 'Speed']
+            if comparison:
+                labels[:3] = [MENU_SHORT[modes[selected]]+(' ^' if menu_open else ' v'), 'New', 'Exit']
+            buttons = [pygame.Rect((i % 3) * button_w + 2, controls_y + (i // 3) * button_h + 2,
+                                   button_w - 4, button_h - 4) for i in range(6)]
+            if text_root:
+                labels.append('OCR')
+                buttons[3:] = [pygame.Rect(i*width//4+2,height-button_h+2,width//4-4,button_h-4)
+                               for i in range(4)]
+            action = None
+            items = menu_rects(len(modes), width, controls_y) if comparison and menu_open else []
+            for event in (controls.events(screen.get_size()) if controls else pygame.event.get()):
+                if event.type == pygame.QUIT:
+                    running = False
+                elif event.type == pygame.KEYDOWN:
+                    if comparison and menu_open and hasattr(event,'pin'):
+                        # Buttons only: 27 moves down the list, 17 or 22 picks, 23 closes.
+                        if event.pin == 27:
+                            highlight = (highlight+1) % len(modes)
+                        elif event.pin in (17, 22):
+                            menu_open = False
+                            choose(highlight)
+                        else:
+                            menu_open = False
+                    elif comparison and hasattr(event,'pin'):
+                        action = {17:3, 22:4, 23:2, 27:0}[event.pin]
+                    elif comparison and pygame.K_1 <= event.key < pygame.K_1+len(modes):
+                        menu_open = False
+                        choose(event.key-pygame.K_1)
+                    elif event.key in (pygame.K_ESCAPE, pygame.K_q): running = False
+                    elif event.key == pygame.K_F2 and text_root: action = 6
+                    elif event.key == pygame.K_SPACE: action = 3
+                    elif event.key == pygame.K_r: action = 4
+                elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
+                    picked = next((i for i, rect in enumerate(items) if rect.collidepoint(event.pos)), None)
+                    if picked is not None:
+                        menu_open = False
+                        choose(picked)
+                        continue
+                    action = next((i for i, rect in enumerate(buttons) if rect.collidepoint(event.pos)), None)
+                    if menu_open and action != 0:
+                        menu_open = False   # tapping elsewhere closes the list
+            if action == 6 and text_root and not busy:
+                try:
+                    transcript = edit(screen, controls, text_root, read_text(text_root))
+                except (OSError, ValueError) as exc:
+                    status = 'Cannot read OCR text'
+                    print(exc, flush=True)
+                else:
+                    if transcript is None:
+                        return
+                clock.tick()
+                continue
+            if comparison and action in (0, 1, 2):
+                if action == 1:
+                    return 'new'
+                if action == 2:
+                    return
+                menu_open, highlight = not menu_open, selected
+            elif action == 0:
+                if busy == 'Recording':
+                    stop.set()
+                    status = 'Stopping recording'
+                elif not busy:
+                    session, photo = new_session(), None
+                    stop.clear()
+                    launch('Recording', record_job)
+            elif action == 1 and not busy:
+                if session is None:
+                    session = new_session()
+                destination = session / ('handwriting_' + uuid4().hex[:6] + '.jpg')
+                launch('Capturing', lambda: capture_photo(destination, camera_backend))
+            elif action == 2 and not busy:
+                if photo is None:
+                    status = 'Capture a photo first'
+                else:
+                    destination = session / ('replay_' + uuid4().hex[:6])
+                    def process():
+                        build(photo, destination)
+                        return load_engine(destination, duration)
+                    launch('Building', process)
+            elif comparison and modes[selected] in ('photo','ocr'):
+                labels[3:6] = ['', '', '']
+            elif action == 3 and engine:
+                if engine.position >= engine.duration: start_comparison(engine) if comparison else engine.restart()
+                else: engine.playing = not engine.playing
+            elif action == 4 and engine:
+                start_comparison(engine) if comparison else engine.restart()
+            elif action == 5 and engine:
+                engine.speed = speeds[(speeds.index(engine.speed) + 1) % len(speeds)]
+            screen.fill((22, 28, 38))
+            screen.blit(font.render(status, True, (235, 240, 245)), (5, 5))
+            if comparison and modes[selected] == 'ocr':
+                preview = pygame.font.Font(None,25)
+                rows = wrap_rows(transcript,preview,width-20)
+                step = preview.get_linesize()+2
+                limit = max(1,(controls_y-53)//step)
+                for i,(start,end) in enumerate(rows[:limit]):
+                    line = preview.render(transcript[start:end],True,(245,250,255))
+                    screen.blit(line,(10,30+i*step))
+                if len(rows)>limit:
+                    screen.blit(font.render('Tap OCR for more',True,(184,202,212)),(10,controls_y-21))
+            elif engine:
+                engine.advance(elapsed)
+                frame = engine.frame()
+                if comparison:
+                    frame = engine.image if modes[selected] == 'photo' else focus_view(engine, frame, paper=True)
+                if comparison and modes[selected] != 'photo':
+                    screen.fill((255,255,255), (0, 25, width, controls_y-29))
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                surface = pygame.image.frombuffer(rgb.tobytes(), (rgb.shape[1], rgb.shape[0]), 'RGB')
+                available = (width - 10, controls_y - 33)
+                scale = min(available[0] / rgb.shape[1], available[1] / rgb.shape[0])
+                scaled = pygame.transform.smoothscale(surface, (max(1, int(rgb.shape[1] * scale)),
+                                                                max(1, int(rgb.shape[0] * scale))))
+                top = 25 + (available[1] - scaled.get_height()) // 2
+                screen.blit(scaled, ((width - scaled.get_width()) // 2, top))
+                pygame.draw.rect(screen, (76, 185, 160), (0, controls_y - 4,
+                                 int(width * engine.position / engine.duration), 3))
+            if comparison:
+                # Events above may have changed the mode or opened the list.
+                labels[0] = MENU_SHORT[modes[selected]]+(' ^' if menu_open else ' v')
+            for i, rect in enumerate(buttons):
+                if not labels[i]:
+                    continue
+                enabled = not busy if i in (1, 2) else (bool(engine) if i >= 3 else busy in (None, 'Recording'))
+                if i == 6:
+                    enabled = not busy
+                color = (15,120,103) if i == 6 else (47,91,112)
+                pygame.draw.rect(screen, color if enabled else (44, 49, 55), rect, border_radius=4)
+                rendered = font.render(labels[i], True, (255, 255, 255))
+                screen.blit(rendered, rendered.get_rect(center=rect.center))
+            if comparison and menu_open:
+                pygame.draw.rect(screen, (12, 16, 22), (0, 22, width, controls_y - 22))
+                for i, rect in enumerate(menu_rects(len(modes), width, controls_y)):
+                    if i == highlight:
+                        fill = (76, 185, 160)
+                    elif i == selected:
+                        fill = (47, 91, 112)
+                    else:
+                        fill = (34, 42, 54)
+                    pygame.draw.rect(screen, fill, rect, border_radius=4)
+                    text = font.render(menu_text(modes[i], report), True, (255, 255, 255))
+                    screen.blit(text, text.get_rect(midleft=(rect.left + 8, rect.centery)))
+            pygame.display.flip()
+    finally:
+        stop.set()
+        if worker and worker.is_alive():
+            worker.join(timeout=5)
+        pygame.quit()

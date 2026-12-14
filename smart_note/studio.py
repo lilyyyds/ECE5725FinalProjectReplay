@@ -1,0 +1,97 @@
+"""Touch workflow for a fixed camera and an ordinary pen."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import re
+import json
+
+from .capture.record_video import record_video
+from .session import process
+from .retention import review_video
+import cv2
+from .replay import pitft_ui
+
+
+def next_recording(root):
+    """Choose the next numeric ID, ignoring existing UUID and custom names."""
+    numbers = [int(match[1]) for path in root.glob('writing_*')
+               if (match := re.fullmatch(r'writing_([0-9]{1,9})',path.name))]
+    return root / f'writing_{max(numbers,default=0)+1:06d}'
+
+
+def studio(args):
+    from .controls import Controls, check_inputs
+    if args.input_test:
+        return check_inputs(args)
+    controls = Controls(args.touch_device,args.touch_rotation,not args.no_gpio)
+    try:
+        return _run(args,controls)
+    finally:
+        controls.close()
+
+
+def _run(args, controls):
+    import pygame
+    folder = args.out
+    root = folder.parent if folder else Path('data')
+    print('Studio | Registered ink v3',flush=True)
+    cal_state = {}
+    while True:
+        folder = folder or next_recording(root)
+        print(f'Next recording: {folder}', flush=True)
+        meta = record_video(folder, args.backend, args.device, with_imu=args.with_imu,
+                            address=args.address, session_id=folder.name, display_size=tuple(args.size),
+                            guided=True, fullscreen=args.fullscreen, controls=controls,
+                            cal_state=cal_state, green_led=getattr(args,'green_led',False),
+                            filter_preset=getattr(args,'imu_filter','current'),
+                            complementary=not getattr(args,'gyro_only',False))
+        if meta.get('latest_photo'):
+            latest = root/'latest.txt'
+            # This pointer stays valid when raw video is discarded.
+            if re.fullmatch(r'writing_[0-9]{6,9}',folder.name):
+                try:
+                    latest.write_text(folder.name+'\n')
+                except OSError as exc:
+                    print(f'Could not update latest recording pointer: {exc}',flush=True)
+        if not meta.get('latest_photo'):
+            print('Capture cancelled.')
+            review_video(folder,args,controls,'Capture cancelled')
+            return
+        results = folder/'results'
+        cancelled = False
+        failure = "Check photo / lighting"
+        pygame.init()
+        try:
+            screen = pygame.display.set_mode(tuple(args.size), pygame.FULLSCREEN if args.fullscreen else 0)
+            font = pygame.font.Font(None, 20)
+            clock = pygame.time.Clock()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                job = pool.submit(process, folder, results, ocr=getattr(args,'ocr','auto'),
+                                   observed=getattr(args,'observed',False))
+                while not job.done():
+                    # Discard capture-stage input so old presses cannot switch replay modes.
+                    for event in controls.events(screen.get_size()):
+                        if event.type == pygame.QUIT or (event.type == pygame.KEYDOWN and
+                                (event.key in (pygame.K_ESCAPE,pygame.K_q) or getattr(event,'pin',None) == 23)):
+                            cancelled = True
+                    screen.fill((22,28,38))
+                    screen.blit(font.render('Processing handwriting...', True, 'white'), (12,20))
+                    pygame.display.flip()
+                    clock.tick(10)
+                try:
+                    report = job.result()
+                except (ValueError, OSError, RuntimeError, cv2.error) as exc:
+                    print(f'Processing failed: {exc}', flush=True)
+                    report = None
+                    if str(exc) in ("No new ink detected","Too much page change","Page alignment failed"):
+                        failure = str(exc)
+            print(json.dumps(report, indent=2), flush=True)
+        finally:
+            pygame.quit()
+        if report is None or cancelled:
+            review_video(folder,args,controls,failure if report is None else 'Processing stopped')
+            return
+        action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls)
+        review_video(folder,args,controls)
+        if action != 'new':
+            return
+        folder = None
