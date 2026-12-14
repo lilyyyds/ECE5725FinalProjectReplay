@@ -34,6 +34,16 @@ for a USB camera. The original `ui` and `record-video` commands remain available
    Cancel exits Studio. Preview cancellation creates no recording folder.
    Cancelling during capture retains raw files without creating a replay.
 
+To show a recording that was already processed, without recording again:
+
+```bash
+python main.py studio --fullscreen --open data/writing_000009
+```
+
+`--open` accepts the recording folder or its `results` folder. The player and
+mode list are the same as after a live take; New continues into an ordinary
+recording. List processed recordings with `ls data/*/results/quality.json`.
+
 ### Adding to an existing page
 
 Existing letters can stay on the page. Keep hands and pen out of view at

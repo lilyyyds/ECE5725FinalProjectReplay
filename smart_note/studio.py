@@ -18,12 +18,28 @@ def next_recording(root):
     return root / f'writing_{max(numbers,default=0)+1:06d}'
 
 
+def processed_results(path):
+    """Results folder of a processed recording: SESSION/results or the results folder itself."""
+    path = Path(path)
+    for folder in (path/'results', path):
+        if (folder/'quality.json').is_file():
+            return folder
+    raise ValueError(f'No processed results in {path}; run Studio or process-session first')
+
+
 def studio(args):
     from .controls import Controls, check_inputs
     if args.input_test:
         return check_inputs(args)
+    results = processed_results(args.open) if getattr(args, 'open', None) else None
     controls = Controls(args.touch_device,args.touch_rotation,not args.no_gpio)
     try:
+        if results is not None:
+            # Replay a finished take. New continues into an ordinary recording.
+            action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen,
+                                  comparison=results, controls=controls)
+            if action != 'new':
+                return
         return _run(args,controls)
     finally:
         controls.close()

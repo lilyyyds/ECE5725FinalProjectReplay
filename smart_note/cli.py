@@ -145,6 +145,8 @@ def parser():
     studio.add_argument('--touch-rotation', type=int, choices=[0,90,180,270], default=270)
     studio.add_argument('--no-gpio', action='store_true')
     studio.add_argument('--input-test', action='store_true', help='Check touch and GPIO without recording')
+    studio.add_argument('--open', type=Path, metavar='SESSION',
+                        help='Show an already processed recording (e.g. data/writing_000009) without recording')
     process = commands.add_parser('process-session', help='Analyze and compare a saved fixed-camera session')
     for command in (studio,process):
         command.add_argument('--ocr', choices=('auto','on','off'),default='auto',

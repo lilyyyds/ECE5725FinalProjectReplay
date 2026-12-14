@@ -206,3 +206,22 @@ def test_full_view_preserves_raw_frame():
         overlay(screen,frame,'Ready','Start',True)
         assert screen.get_at((20,210))[:3] == (160,80,30)
         assert np.all(frame == (30,80,160))
+
+
+def test_open_shows_a_processed_recording_without_recording(tmp_path, monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import pytest
+    from smart_note import studio as studio_module
+    from smart_note.cli import parser
+    session = tmp_path/'demo'/'capture'
+    make_ink_demo(tmp_path/'demo')
+    process(session, session/'results')
+    shown = []
+    monkeypatch.setattr(studio_module.pitft_ui, 'run', lambda **kw: shown.append(kw['comparison']))
+    monkeypatch.setattr(studio_module, '_run', lambda *a: pytest.fail('must not start recording'))
+    args = parser().parse_args(['studio', '--open', str(session), '--no-gpio', '--touch-device', 'sdl'])
+    studio_module.studio(args)
+    assert shown == [session/'results']
+    with pytest.raises(ValueError):
+        studio_module.processed_results(tmp_path)
