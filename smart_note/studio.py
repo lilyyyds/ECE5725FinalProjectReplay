@@ -22,7 +22,14 @@ def processed_results(path):
     """Results folder of a processed recording: SESSION/results or the results folder itself."""
     path = Path(path)
     for folder in (path/'results', path):
-        if (folder/'quality.json').is_file():
+        report = folder/'quality.json'
+        if report.is_file():
+            try:
+                json.loads(report.read_text(encoding='utf-8'))
+            except ValueError:
+                raise ValueError(f'{report} is empty or incomplete (processing was probably interrupted). '
+                                 f'Reprocess with: python -m smart_note process-session {path} '
+                                 f'--out {folder}') from None
             return folder
     raise ValueError(f'No processed results in {path}; run Studio or process-session first')
 

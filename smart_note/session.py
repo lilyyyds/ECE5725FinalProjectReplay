@@ -159,7 +159,12 @@ def refine(times, t, activity):
 
 
 def save_report(path, report):
-    path.write_text(json.dumps(report, indent=2, allow_nan=False), encoding='utf-8')
+    # Write a temporary file and rename it, so an interrupted run never leaves half a file.
+    path = Path(path)
+    text = json.dumps(report, indent=2, allow_nan=False)
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(text, encoding='utf-8')
+    temporary.replace(path)
 
 
 def changed_ink(photo, movie, meta, output, report):

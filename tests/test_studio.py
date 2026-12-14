@@ -225,3 +225,6 @@ def test_open_shows_a_processed_recording_without_recording(tmp_path, monkeypatc
     assert shown == [session/'results']
     with pytest.raises(ValueError):
         studio_module.processed_results(tmp_path)
+    (session/'results'/'quality.json').write_text('')
+    with pytest.raises(ValueError, match='incomplete'):
+        studio_module.processed_results(session)
