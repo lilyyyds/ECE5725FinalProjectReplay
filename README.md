@@ -293,6 +293,18 @@ times longer on a Pi. `--no-observed` skips the video pass; it can be run
 by hand with `python -m smart_note process-video SESSION`, and opening a
 take with `studio --open` restarts a video pass that did not finish.
 
+Known failure, take 36 (`ABC`): the A's left leg replays upward although it was
+written downward. Its first stroke (2.75-2.90 s: a gyro burst of 1.8 rad/s and
+loud pen sound) came while the LED was lost (2.50-2.88 s): starting at the top
+of a letter, the hand hides it, and a quick stroke blurs at 24 fps. The writing
+window opens at 3.17 s with the tip already at the foot of the leg. The only
+motion over that leg the camera saw is the return to the apex in the air
+(3.20-3.35 s), and the mic flagged it as heard (a faint 7-13, the hand on the
+paper), while a pause shorter than 0.9 s is no evidence of a lift anyway. So
+Traced fits the leg to the upward move. Take 38's A shows the same pattern.
+The mic also hears the Start tap (0.08 s into every take), so "silent before the
+pen is first heard" never applies.
+
 ### Microphone (pen on paper)
 
 A USB microphone on the desk hears the pen on the paper. Studio records it
@@ -595,13 +607,13 @@ Integrated motion can drift and does not establish the physical tip path.
 The last entry in the mode list, `IMU only`, draws the relative displacement
 from `imu_filtered.csv`: the pen path from the IMU alone, with nothing from the
 camera. It covers the writing only (Traced's first to last timed ink, else the
-Fused span, padded 0.3 s); the hand moving into place before writing would
-otherwise fill the view.
+Fused span; 0.1 s before, 0.3 s after) and integrates only there, from velocity
+0 at the first ink, so the hand moving into the view adds no drift. The tilt
+that removes gravity is still tracked from the hold before Start.
 
 - Filter: tap the drawing (or press F, as the legend says) to switch the velocity high-pass between
   the one the take was processed with (0.15 Hz by default), 0.075 Hz, 0.30 Hz
-  and none. The others are recomputed from the stored low-passed acceleration;
-  the recomputed 0.15 Hz path matches the stored one within 0.02 cm.
+  and none, each recomputed from the stored low-passed acceleration.
 - Auto plane: the best-fit plane of the path, seen from above (`table`) when it
   lies within 35 degrees of horizontal, otherwise `upright` with gravity up. The
   legend gives the plane, its angle and the grid step (1 cm, coarser when the
@@ -638,6 +650,13 @@ of a few degrees leaves about 0.5 to 1 m/s^2 of gravity in the acceleration. On
 and IMU only is not listed. Fitted to the LED track of the same board with the
 best scale and rotation, the IMU paths of 32, 33, 35 and 36 are off by 17-27% of
 the letter size.
+
+Takes 31 to 38 (words and letter rows, recorded with the Pi idle: 24 fps, no
+IMU gaps) were no better. Integrating from the first ink instead of from the
+hold changed the error against the LED track from 16-33% to 15-33% of its size,
+better on three takes and worse on two; the LED track itself reads `World`,
+`ABC` and `ABCDEF`. When the first stroke is hidden from the LED (take 36, see
+Traced), Traced's first ink comes after it, and IMU only starts there too.
 
 ## Other video replay workflows
 

@@ -3,7 +3,7 @@ import csv
 import numpy as np
 import pytest
 
-from smart_note.replay.imu_path import LEGEND, ImuPath, load_path, plane_view, writing_window
+from smart_note.replay.imu_path import LEGEND, ImuPath, load_path, plane_view, positions, writing_window
 
 
 def write_path(path, t, p_m, active, linear=None):
@@ -30,8 +30,8 @@ def circle(tmp_path, plane='xy', moving=(.5, 2.5)):
 def test_path_keeps_the_moving_samples_in_cm(tmp_path):
     path, _ = circle(tmp_path)
     t, p, clock = load_path(path)
-    assert t[0] == 0 and np.allclose(p[0], 0) and clock[0] == pytest.approx(.2)
-    assert t[-1] == pytest.approx(2.6, abs=.02)             # 0.5..2.5 s padded 0.3 s
+    assert t[0] == 0 and np.allclose(p[0], 0) and clock[0] == pytest.approx(.4)
+    assert t[-1] == pytest.approx(2.4, abs=.02)             # 0.5..2.5 s, 0.1 s before and 0.3 s after
     assert np.ptp(p[:, 0]) == pytest.approx(4, abs=.05) and np.ptp(p[:, 1]) == pytest.approx(4, abs=.05)
 
 
@@ -41,7 +41,7 @@ def test_path_is_cut_to_the_writing_on_the_camera_clock(tmp_path):
     assert writing_window(report) == (1., 2.)
     t, _, _ = load_path(path, report)
     # Camera started 0.2 s after the IMU's first sample: writing is 1.2..2.2 s on the IMU clock.
-    assert t[-1] == pytest.approx(1.6, abs=.02)
+    assert t[-1] == pytest.approx(1.4, abs=.02)
     fused = dict(fusion=dict(start_s=1., span_s=.5))
     assert writing_window(fused) == (1., 1.5) and writing_window({}) is None
 
@@ -78,7 +78,7 @@ def test_pen_sound_draws_the_path_thick_on_paper_and_thin_in_the_air(tmp_path):
     plain = ImuPath(path)
     assert plain.legend() == ['auto plane: table, 0 deg, 1 cm grid']
     engine = ImuPath(path)
-    engine.hear(sound_heard((1., 2.)))                       # heard for half of 0.2..2.8 s
+    engine.hear(sound_heard((1., 2.)))                       # heard for 1 s of 0.4..2.8 s
     assert engine.contact is not None and .3 < engine.heard_share < .5
     assert engine.contact[np.searchsorted(engine.clock, 1.5)] and not engine.contact[np.searchsorted(engine.clock, .5)]
     assert engine.legend()[1] == 'thick = pen heard on paper'
@@ -167,3 +167,22 @@ def test_top_bar_tags_show_the_sensors_each_mode_uses(monkeypatch):
         assert SENSOR_COLOURS['IMU'] in colours and SENSOR_COLOURS['CAM'] not in colours
     finally:
         pygame.quit()
+
+
+def test_imu_only_integrates_from_the_first_ink_not_from_the_hand_moving_in(tmp_path):
+    t = np.arange(0, 4, .01)
+    linear = np.zeros((len(t), 3))
+    linear[(t > .5) & (t < 1.)] = [2., 0, 0]                 # the hand moving into the view,
+    linear[(t > 1.) & (t < 1.5)] = [-1.6, 0, 0]              # with 0.2 m/s left as drift
+    write = (t >= 2.) & (t <= 3.)
+    linear[write, 1] = .005 * (2*np.pi)**2 * np.cos(2*np.pi*(t[write] - 2))   # writing: 1 cm back and forth
+    path = write_path(tmp_path/'imu_filtered.csv', t, np.zeros((len(t), 3)), np.ones(len(t), bool), linear)
+    report = dict(traced=dict(start_s=2., end_s=3.), sync=dict(first_imu_minus_camera_ms=0.))
+    engine = ImuPath(path, report)
+    assert engine.clock[0] == pytest.approx(1.9, abs=.011)
+    engine.show_filter(engine.filters.index(0.))             # no high-pass: nothing hides a carried velocity
+    # From rest at the first ink: the approach's leftover 0.2 m/s (22 cm over the
+    # writing if integrated from the start of the take) leaves no drift.
+    assert np.ptp(engine.xy, 0).max() < 3
+    whole = positions(engine._all_t, engine._linear, 0.)[engine._keep]
+    assert np.ptp(whole[:, 0]) > 15

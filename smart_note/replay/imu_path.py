@@ -1,11 +1,13 @@
 """IMU only: the pen path from the IMU alone, drawn next to the measured replays.
 
 This is the first attempt of the project, kept so it can be compared on the same
-recording. The position is the one imu_processing.reconstruct writes to
-imu_filtered.csv: gravity removed, acceleration low-passed (4 Hz), integrated to
-velocity, velocity high-passed (0.15 Hz by default) and integrated again. Nothing
-from the camera corrects it, so heading is unknown and the shape drifts: it shows
-how far the IMU gets on its own, not where the pen really went.
+recording. It uses the gravity-free, low-passed (4 Hz) acceleration that
+imu_processing.reconstruct writes to imu_filtered.csv (the pen's tilt is tracked
+from the hold before Start), and integrates it only over the writing: from the
+first ink (Traced), with the velocity 0 there, so the hand moving into the view
+adds no drift. The velocity is high-passed (0.15 Hz by default) and integrated
+again. Nothing from the camera corrects it, so heading is unknown and the shape
+drifts: it shows how far the IMU gets on its own, not where the pen really went.
 
 Tapping the drawing switches the velocity high-pass filter (0.15, 0.075, 0.30 Hz
 or none), recomputed from the stored low-passed acceleration as reconstruct does.
@@ -24,7 +26,8 @@ import numpy as np
 
 FILE = 'imu_filtered.csv'
 MIN_SAMPLES = 30
-PAD_S = .3                 # kept around the writing
+PAD_S = .3                 # kept after the last ink
+START_PAD_S = .1           # and before the first: not the hand moving in
 TABLE_DEG = 35             # best-fit plane this close to horizontal: seen from above
 SIZE = (620, 286)          # PiTFT replay area (310 x 143) at twice the size
 MARGIN = 18
@@ -52,8 +55,9 @@ def load_recording(path, report=None):
     samples are kept.
 
     Kept: the writing (report's writing_window, moved to the IMU clock with the
-    measured sync), else every sample the IMU marked as moving; both padded 0.3 s.
-    Hand movement before and after writing would otherwise dwarf the letters."""
+    measured sync), else every sample the IMU marked as moving; 0.1 s before and
+    0.3 s after. Hand movement before and after writing would otherwise dwarf the
+    letters."""
     with Path(path).open(newline='') as stream:
         rows = list(csv.DictReader(stream))
     if len(rows) < MIN_SAMPLES:
@@ -80,7 +84,7 @@ def load_recording(path, report=None):
         start, end = t[first], t[last]
     else:
         start, end = t[0], t[-1]
-    keep = (t >= start - PAD_S) & (t <= end + PAD_S)
+    keep = (t >= start - START_PAD_S) & (t <= end + PAD_S)
     if keep.sum() < 2:
         raise ValueError('IMU path too short')
     return t, p, linear, keep
@@ -97,7 +101,7 @@ def load_path(path, report=None):
 def positions(t, linear, highpass_hz):
     """Position in cm from low-passed gravity-free acceleration, as in
     imu_processing.reconstruct: integrate to velocity, high-pass the velocity
-    (0 = no high-pass), integrate again; on a uniform clock over the recording."""
+    (0 = no high-pass), integrate again; on a uniform clock, from velocity 0 at t[0]."""
     from ..imu_processing import butter2, cumtrapz, filtfilt
     grid = np.linspace(t[0], t[-1], len(t))
     accel = np.column_stack([np.interp(grid, t, column) for column in linear.T])
@@ -138,10 +142,12 @@ class ImuPath:
         self.t = self.clock - self.clock[0]
         recorded = (report.get('processing') or {}).get('highpass_hz')
         recorded = HIGHPASS_CHOICES[0] if recorded is None else float(recorded)
-        # The first filter is the one the take was processed with: its stored path.
+        # The first filter is the one the take was processed with. Every filter
+        # integrates from the first kept sample; without the acceleration (older
+        # files) only the stored path is left, integrated from the hold.
         self.filters = [recorded] + ([hz for hz in HIGHPASS_CHOICES if not math.isclose(hz, recorded)]
                                      if self._linear is not None else [])
-        self._paths = {0: stored}
+        self._paths = {} if self._linear is not None else {0: stored[self._keep]}
         self.contact, self.heard_share, self.sound_checked = None, None, False
         self.duration = max(float(self.t[-1]), 1e-3)
         self.position, self.playing, self.speed = 0., False, 1.
@@ -157,9 +163,9 @@ class ImuPath:
 
     def show_filter(self, index):
         if index not in self._paths:
-            self._paths[index] = positions(self._all_t, self._linear, self.filters[index])
+            self._paths[index] = positions(self.clock, self._linear[self._keep], self.filters[index])
         self.filter = index
-        points = self._paths[index][self._keep]
+        points = self._paths[index]
         self.xy, self.flat, self.plane_deg = plane_view(points - points[0])
         self.extent = np.ptp(self.xy, axis=0)
         width, height = SIZE
