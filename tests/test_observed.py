@@ -93,7 +93,7 @@ def test_mode_list_puts_imu_fusion_up_front_and_selects_by_touch_and_buttons(tmp
     pin = lambda p: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)
     seen = []
     real = pitft_ui.menu_text
-    monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report: seen.append(name) or real(name, report))
+    monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report, video=None: seen.append(name) or real(name, report, video))
     rows = pitft_ui.menu_rects(3, 320, 176)
     batches = iter([[tap(50, 190)], [tap(*rows[1].center)],         # touch: open list, pick 2nd
                     [pin(23)], [pin(23)], [pin(27)], [pin(22)],     # keys: open, down, up, OK
