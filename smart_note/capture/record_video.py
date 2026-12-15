@@ -212,7 +212,13 @@ class CameraStream:
                 self.camera.release()
 
 
-def overlay(screen, frame, label, primary, hidden=False, allow_cal=False):
+def preview_buttons(ready, allow_cal=False, allow_tip=False):
+    """Actions of the bottom buttons, left to right."""
+    return (['primary'] + (['cal'] if ready and allow_cal else [])
+            + (['tip'] if ready and allow_tip else []) + ['cancel'])
+
+
+def overlay(screen, frame, label, primary, hidden=False, allow_cal=False, allow_tip=False):
     """Fill the display with a center crop. Never draw into stored camera frames."""
     import pygame as pg
     width, height = screen.get_size()
@@ -230,19 +236,21 @@ def overlay(screen, frame, label, primary, hidden=False, allow_cal=False):
             text = pg.transform.smoothscale(text,(width-26,text.get_height()))
         pg.draw.rect(screen,(19,31,45),(5,5,text.get_width()+16,26),border_radius=6)
         screen.blit(text,(13,11))
-        buttons = [(primary,(0,105,83)),('Cancel',(146,46,42))]
-        if allow_cal:
-            buttons.insert(1,('CAL',(40,78,150)))
+        names = dict(primary=primary, cal='CAL', tip='TIP', cancel='Cancel')
+        colors = dict(primary=(0,105,83), cal=(40,78,150), tip=(150,96,20), cancel=(146,46,42))
+        buttons = preview_buttons(True, allow_cal, allow_tip)
         step = width//len(buttons)
-        for i,(name,color) in enumerate(buttons):
+        for i,action in enumerate(buttons):
             rect = pg.Rect(6+i*step,height-50,step-12,44)
-            pg.draw.rect(screen,color,rect,border_radius=8)
-            text = pg.font.Font(None,28).render(name,True,'white')
+            pg.draw.rect(screen,colors[action],rect,border_radius=8)
+            text = pg.font.Font(None,28).render(names[action],True,'white')
+            if text.get_width() > rect.width-6:
+                text = pg.transform.smoothscale(text,(rect.width-6,text.get_height()))
             screen.blit(text,text.get_rect(center=rect.center))
     pg.display.flip()
 
 
-def guided_input(controls, size, ready, hidden, allow_cal=False):
+def guided_input(controls, size, ready, hidden, allow_cal=False, allow_tip=False):
     import pygame as pg
     events = controls.events(size) if controls else pg.event.get()
     action = None
@@ -253,6 +261,9 @@ def guided_input(controls, size, ready, hidden, allow_cal=False):
             pin = getattr(event,'pin',None)
             if pin == 23 or event.key in (pg.K_ESCAPE,pg.K_q):
                 action = 'cancel'
+            elif ready and allow_tip and (pin == 27 or event.key == pg.K_t):
+                # The fourth key starts and ends a tip calibration; touch the view to hide.
+                action = action or 'tip'
             elif pin == 27 or event.key == pg.K_h:
                 hidden = not hidden
             elif ready and allow_cal and (pin == 22 or event.key == pg.K_c):
@@ -264,13 +275,14 @@ def guided_input(controls, size, ready, hidden, allow_cal=False):
             if hidden:
                 hidden = False
             elif size[1]-50 <= y < size[1]-6:
-                step = size[0]//(3 if ready and allow_cal else 2)
-                if 6 <= x < step-6:
-                    action = action or 'primary'
-                elif ready and allow_cal and step+6 <= x < step*2-6:
-                    action = action or 'cal'
-                elif size[0]-step+6 <= x < size[0]-6:
-                    action = 'cancel'
+                buttons = preview_buttons(ready, allow_cal, allow_tip)
+                step = size[0]//len(buttons)
+                i = min(x//step, len(buttons)-1)
+                if i*step+6 <= x < (i+1)*step-6:
+                    if buttons[i] == 'cancel':
+                        action = 'cancel'
+                    else:
+                        action = action or buttons[i]
             elif y < size[1]-50:
                 hidden = True
     return action, hidden
@@ -283,6 +295,98 @@ def led_preview(frame, observation):
         point = tuple(round(v) for v in observation['point'])
         cv2.circle(view,point,15,(255,0,255),3)
     return view
+
+
+class TipCapture:
+    """Untimed pivot calibration in the preview: the first TIP starts, the second TIP ends."""
+
+    def __init__(self, root, address=0x6A, reader=None):
+        self.root, self.address = Path(root), address
+        self.reader = reader
+        self.phase = None          # None, 'rocking' or 'finishing'
+        self.message = None
+        self.result = None
+
+    @property
+    def active(self):
+        return self.phase is not None
+
+    def press(self, frame):
+        if self.phase is None:
+            self.t0 = time.monotonic_ns()
+            self.before, self.after, self.led, self.imu = [], [], [], []
+            self.error, self.message, self.result = None, None, None
+            self.stop = threading.Event()
+            self.before.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+            self.worker = threading.Thread(target=self._read_imu, daemon=True)
+            self.worker.start()
+            self.phase = 'rocking'
+        elif self.phase == 'rocking':
+            self.phase = 'finishing'
+
+    def _read_imu(self):
+        try:
+            if self.reader is None:
+                from .record_imu import ISM330Reader
+                reader = ISM330Reader(self.address)
+            else:
+                reader = self.reader()
+            try:
+                while not self.stop.is_set():
+                    values = reader.read()
+                    self.imu.append((time.monotonic_ns()-self.t0, *values))
+                    self.stop.wait(.008)
+            finally:
+                reader.close()
+        except Exception as exc:
+            self.error = f'{type(exc).__name__}: {exc}'
+
+    def frame(self, frame, point):
+        """Feed every preview frame and the LED point seen in it."""
+        if self.phase is None:
+            return
+        gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+        if self.phase == 'rocking':
+            if len(self.before) < 5:
+                self.before.append(gray)
+            self.led.append((time.monotonic_ns()-self.t0, point))
+        else:
+            self.after.append(gray)
+            if len(self.after) >= 3:
+                self._finish()
+
+    def label(self):
+        if self.phase == 'rocking':
+            return f'TIP {(time.monotonic_ns()-self.t0)/1e9:.0f}s | Dot, rock, lift, then TIP'
+        if self.phase == 'finishing':
+            return 'TIP | Hold still...'
+        return self.message
+
+    def cancel(self):
+        if self.phase is not None:
+            self.stop.set()
+            self.worker.join(timeout=2)
+            self.phase = None
+
+    def _finish(self):
+        from .. import tip_calibration
+        self.stop.set()
+        self.worker.join(timeout=2)
+        self.phase = None
+        try:
+            if self.error:
+                raise ValueError(f'IMU read failed ({self.error})')
+            folder = self.root/time.strftime('tipcal_%Y%m%d_%H%M%S')
+            tip_calibration.write_take(folder, self.before, self.after, self.led, self.imu)
+            self.result = tip_calibration.calibrate_session(folder)
+            tip_calibration.save(self.result, self.root/tip_calibration.FILE)
+            dx, dy = self.result['offset_px']
+            self.message = f'TIP OK | tip {dx:+.0f},{dy:+.0f} px from LED'
+            print(tip_calibration.summary(self.result), flush=True)
+            print(f'Saved {self.root/tip_calibration.FILE}', flush=True)
+        except (ValueError, OSError) as exc:
+            print(f'Tip calibration failed: {exc}', flush=True)
+            self.message = 'TIP failed | ' + str(exc).split(':')[0]
 
 
 def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
@@ -303,6 +407,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
     cal_state = {} if cal_state is None else cal_state
     cal_worker = None
     led = GreenLEDTracker() if green_led and guided else None
+    tip = TipCapture(Path(folder).parent, address) if led and with_imu else None
     led_stream = None
     tracker = tracker or ColorTipTracker()
 
@@ -365,14 +470,24 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                 elif with_imu:
                     label = 'Ready | Rest pen on table for CAL'
                 if led:
+                    raw = preview
                     observation = led.detect(preview)
                     preview = led_preview(preview,observation)
                     if not busy and 'error' not in cal_state:
                         label = ('CAL OK | ' if 'bias' in cal_state else 'Ready | ') + 'LED ' + observation['status']
-                overlay(screen,preview,label,'Wait' if busy else 'Start',hidden,with_imu)
-                action, hidden = guided_input(controls,display_size,True,hidden,with_imu)
+                    if tip:
+                        tip.frame(raw, observation['point'])
+                        label = tip.label() or label
+                        busy = busy or tip.active
+                overlay(screen,preview,label,'Wait' if busy else 'Start',hidden,with_imu,tip is not None)
+                action, hidden = guided_input(controls,display_size,True,hidden,with_imu,tip is not None)
                 if action == 'cancel':
+                    if tip:
+                        tip.cancel()
                     return dict(status='cancelled')
+                if action == 'tip' and not (cal_worker is not None and cal_worker.is_alive()):
+                    hidden = False
+                    tip.press(raw)
                 if not busy and action == 'cal':
                     hidden = False
                     cal_state.pop('error', None)

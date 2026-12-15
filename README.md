@@ -140,22 +140,26 @@ The LED sits a few centimetres up the pen, so in the image it is 40-90 px
 away from the tip. A pivot calibration measures that offset directly, the way
 surgical navigation measures a tool tip: hold the tip still and rock the pen.
 
-```bash
-python main.py studio --fullscreen --with-imu --green-led --calibrate-tip
-```
+It is a button in the preview, like CAL, and it is not timed. Start Studio
+as usual with `--with-imu --green-led`; the preview then shows
+Start | CAL | TIP | Cancel (GPIO 27 is TIP; touch the view to hide the labels).
 
-1. Press Start with clean paper in view.
-2. Press the tip down to make one small dot. Keep the tip on the dot.
-3. Rock the pen forward, back, left and right for about 3 s.
-4. Lift straight up, move the hand out of view, press Finish.
+1. Hands and pen out of view, press TIP. The screen shows
+   `TIP 0s | Dot, rock, lift, then TIP` and a seconds counter. Take your time.
+2. Press the tip down in a corner of the page to make one small dot.
+   Keep the tip on the dot.
+3. Rock the pen forward, back, left and right (15-30 degrees) for a few seconds.
+4. Lift straight up, move hand and pen out of view, press TIP again.
+5. The label shows `TIP OK | tip dx,dy px from LED`, or `TIP failed | reason`
+   (press TIP again to retry). Then press Start and write as usual.
 
-The new dot in `page_after` is the true tip position. Each LED sample while
-the pen pivots gives one offset (tip - LED); the accelerometer gives the pen
-tilt at the same moment. The fit keeps a tilt term only if it predicts
-held-out samples at least 20 % better than a constant offset. The screen shows
-the offset and the spread; Again repeats the take, Write continues to normal
-recording. The result is saved as `data/tip_calibration.json`, and every later
-take gets a copy in its own folder. Redo it after moving the camera or the LED.
+The new dot is the true tip position. Each LED sample while the pen pivots
+gives one offset (tip - LED); the IMU is read during the same time for the
+tilt. The fit keeps a tilt term only if it predicts held-out samples at least
+20 % better than a constant offset. The result is saved as
+`data/tip_calibration.json` (raw data in `data/tipcal_YYYYMMDD_HHMMSS`), and
+every later take gets a copy in its own folder. Do it once; redo it after
+moving the camera or the LED.
 
 To fit a take again, or on another computer:
 `python main.py calibrate-tip data/tipcal_YYYYMMDD_HHMMSS`.

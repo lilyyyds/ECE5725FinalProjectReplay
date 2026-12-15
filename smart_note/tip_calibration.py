@@ -1,8 +1,8 @@
 """Pivot calibration of the LED-to-tip offset.
 
-Procedure (one short recording with --green-led --with-imu): press the tip on
-the paper to make a dot, keep the tip still and rock the pen forward, back,
-left and right for about 3 s, lift straight up, move the hand away, Finish.
+Procedure (TIP button in the Studio preview, with --green-led --with-imu): press
+TIP with the hands out of view, make one dot, keep the tip still and rock the pen
+for a few seconds, lift straight up, move the hand away, press TIP again.
 
 The new dot in page_after is the true tip position. Every LED sample while the
 pen pivots gives one offset (tip - LED) in camera pixels. The accelerometer
@@ -173,6 +173,33 @@ def fit(led, gravity_t, gravity, dot, scale=1.):
         samples=int(len(offset)), duration_s=float(stamps[-1] - stamps[0]),
         rocking_deg=round(tilt_deg, 1),
         heldout_error_px=dict(constant=round(const_err, 2), tilt=round(tilt_err, 2)))
+
+
+def write_take(folder, before, after, led_rows, imu_rows):
+    """Store a preview calibration like a recording, so `calibrate-tip` can fit it again.
+
+    before/after: grayscale frames; led_rows: (t_ns, (x, y) or None); imu_rows:
+    (t_ns, ax, ay, az, gx, gy, gz), all on the same clock.
+    """
+    if not before or not after:
+        raise ValueError('Calibration ended before the camera saw the page')
+    folder = Path(folder)
+    folder.mkdir(parents=True)
+    cv2.imwrite(str(folder / 'page_before.png'), np.median(np.stack(before), axis=0).astype(np.uint8))
+    cv2.imwrite(str(folder / 'page_after.png'), np.median(np.stack(after), axis=0).astype(np.uint8))
+    (folder / 'metadata.json').write_text(json.dumps(dict(
+        kind='tip_calibration', page_before='page_before.png', page_after='page_after.png',
+        created_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())), indent=2))
+    with open(folder / 'led.csv', 'w', newline='') as stream:
+        out = csv.writer(stream)
+        out.writerow(['timestamp_ns', 'x_px', 'y_px', 'status'])
+        for stamp, point in led_rows:
+            out.writerow([stamp, *(point if point else ('', '')), 'ok' if point else 'lost'])
+    (folder / 'imu').mkdir()
+    with open(folder / 'imu' / 'imu.csv', 'w', newline='') as stream:
+        out = csv.writer(stream)
+        out.writerow(['timestamp_ns', 'ax', 'ay', 'az', 'gx', 'gy', 'gz'])
+        out.writerows(imu_rows)
 
 
 def calibrate_session(session):

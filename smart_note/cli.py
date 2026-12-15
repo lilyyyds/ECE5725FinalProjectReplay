@@ -161,11 +161,8 @@ def parser():
                                   'position in dioptres = 1 / distance in metres, e.g. 4 for 25 cm')
         command.add_argument('--exposure', choices=('lock','auto'), default='lock',
                              help='lock exposure and white balance when recording starts (default) or leave auto')
-    studio.add_argument('--calibrate-tip', action='store_true',
-                        help='First record a pivot calibration of the LED-to-tip offset '
-                             '(needs --with-imu --green-led), then continue to normal recording')
     tipcal = commands.add_parser('calibrate-tip',
-        help='Fit the LED-to-tip offset from a recorded pivot calibration take')
+        help='Fit the LED-to-tip offset again from a saved tipcal_* folder (Studio TIP button)')
     tipcal.add_argument('session', type=Path)
     tipcal.add_argument('--save', type=Path,
                         help='Where to store it (default: tip_calibration.json next to SESSION)')

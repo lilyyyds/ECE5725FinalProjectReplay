@@ -4,7 +4,6 @@ from pathlib import Path
 import re
 import json
 import shutil
-import time
 
 from .capture.record_video import record_video
 from .session import process
@@ -50,12 +49,7 @@ def studio(args):
                                   comparison=results, controls=controls)
             if action != 'new':
                 return
-        root = args.out.parent if args.out else Path('data')
-        cal_state = {}
-        if getattr(args, 'calibrate_tip', False):
-            if calibrate_tip(args, controls, root, cal_state) != 'write':
-                return
-        return _run(args,controls,cal_state)
+        return _run(args,controls)
     finally:
         controls.close()
 
@@ -69,94 +63,6 @@ def _record(args, controls, folder, cal_state, hint='Write now'):
                         complementary=not getattr(args,'gyro_only',False),
                         focus=getattr(args,'focus','auto'), exposure=getattr(args,'exposure','lock'),
                         write_hint=hint)
-
-
-def _wrap(font, line, width):
-    words, rows = line.split(), ['']
-    for word in words:
-        candidate = (rows[-1] + ' ' + word).strip()
-        if rows[-1] and font.size(candidate)[0] > width:
-            rows.append(word)
-        else:
-            rows[-1] = candidate
-    return rows
-
-
-def choice_screen(args, controls, lines, labels):
-    """Show a short message with up to three buttons (GPIO 17, 22, 27). Returns the index or None."""
-    import pygame as pg
-    pins = (17, 22, 27)[:len(labels)]
-    pg.init()
-    try:
-        screen = pg.display.set_mode(tuple(args.size), pg.FULLSCREEN if args.fullscreen else 0)
-        width, height = screen.get_size()
-        font = pg.font.Font(None, 20)
-        clock = pg.time.Clock()
-        step = width // len(labels)
-        rects = [pg.Rect(i*step+5, height-56, step-10, 50) for i in range(len(labels))]
-        colors = [(0,104,84), (40,78,150), (146,46,42)]
-        while True:
-            screen.fill((18,29,42))
-            y = 12
-            for line in lines:
-                for row in _wrap(font, line, width-16):
-                    screen.blit(font.render(row, True, 'white'), (8, y))
-                    y += 20
-            for rect, label, color in zip(rects, labels, colors):
-                pg.draw.rect(screen, color, rect, border_radius=7)
-                text = font.render(label, True, 'white')
-                screen.blit(text, text.get_rect(center=rect.center))
-            pg.display.flip()
-            for event in controls.events(screen.get_size()):
-                if event.type == pg.QUIT:
-                    return None
-                if event.type == pg.KEYDOWN:
-                    pin = getattr(event, 'pin', None)
-                    if pin == 23 or event.key in (pg.K_ESCAPE, pg.K_q):
-                        return None
-                    if pin in pins:
-                        return pins.index(pin)
-                    keys = (pg.K_1, pg.K_2, pg.K_3)[:len(labels)]
-                    if event.key in keys:
-                        return keys.index(event.key)
-                elif event.type == pg.MOUSEBUTTONDOWN:
-                    hit = next((i for i, r in enumerate(rects) if r.collidepoint(event.pos)), None)
-                    if hit is not None:
-                        return hit
-            clock.tick(30)
-    finally:
-        pg.quit()
-
-
-def calibrate_tip(args, controls, root, cal_state):
-    """Record pivot calibration takes until one is accepted. Returns 'write' or None."""
-    if not (args.with_imu and getattr(args, 'green_led', False)):
-        raise ValueError('Tip calibration needs --with-imu --green-led')
-    root.mkdir(parents=True, exist_ok=True)
-    print('Tip calibration | Start, press the tip to make one dot, keep the tip still and rock '
-          'the pen forward, back, left and right for 3 s, lift straight up, hands out, Finish', flush=True)
-    while True:
-        folder = root / time.strftime('tipcal_%Y%m%d_%H%M%S')
-        meta = _record(args, controls, folder, cal_state, 'Dot, rock 3 s')
-        if not meta.get('latest_photo'):
-            print('Tip calibration cancelled.', flush=True)
-            return None
-        try:
-            result = tip_calibration.calibrate_session(folder)
-            tip_calibration.save(result, root / tip_calibration.FILE)
-            print(tip_calibration.summary(result), flush=True)
-            print(f'Saved {root / tip_calibration.FILE}', flush=True)
-            dx, dy = result['offset_px']
-            error = result['heldout_error_px']['tilt' if result['use_tilt'] else 'constant']
-            lines = ['Tip calibration saved', f'Tip is {dx:+.0f}, {dy:+.0f} px from LED',
-                     f"Spread {error:.1f} px, rocked {result['rocking_deg']:.0f} deg",
-                     'Tilt model used' if result['use_tilt'] else 'Constant offset (tilt did not help)']
-        except (ValueError, OSError) as exc:
-            print(f'Tip calibration failed: {exc}', flush=True)
-            lines = ['Tip calibration failed', str(exc)]
-        choice = choice_screen(args, controls, lines, ['Write (17)', 'Again (22)', 'Quit (27)'])
-        if choice != 1:
-            return 'write' if choice == 0 else None
 
 
 def _run(args, controls, cal_state=None):

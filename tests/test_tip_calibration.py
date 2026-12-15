@@ -119,3 +119,72 @@ def test_observed_offset_vote_prefers_the_calibrated_offset():
     params = dict(PARAMS, offset_prior_sigma_px=40.)
     _, offsets = fit_offsets(led, lower, upper, xy, params)
     assert np.abs(np.median(offsets, axis=0) - near).max() <= 8
+
+
+def test_tip_button_runs_an_untimed_calibration_in_the_preview(tmp_path):
+    import time
+    from smart_note.capture.record_video import TipCapture
+
+    class Reader:
+        def read(self):
+            return (*(9.81 * UP + np.random.normal(0, .02, 3)), 0., 0., 0.)
+
+        def close(self):
+            pass
+
+    blank = np.full((480, 640, 3), 200, np.uint8)
+    dotted = blank.copy()
+    cv2.circle(dotted, (300, 220), 2, (60, 60, 60), -1)
+    tip = TipCapture(tmp_path / 'data', reader=Reader)
+    tip.press(blank)
+    assert tip.active and 'then TIP' in tip.label()
+    start = time.monotonic()
+    while time.monotonic() - start < 2.6:      # the user takes as long as they need
+        tip.frame(blank if time.monotonic() - start < .2 else dotted, tuple(DOT - OFFSET))
+        time.sleep(1 / 30)
+    tip.press(blank)
+    for _ in range(3):
+        tip.frame(dotted, None)
+    assert not tip.active
+    assert tip.label().startswith('TIP OK'), tip.label()
+    saved = json.loads((tmp_path / 'data' / tc.FILE).read_text())
+    assert np.allclose(saved['offset_px'], OFFSET, atol=1)
+    take = tmp_path / 'data' / saved['source']
+    assert tc.calibrate_session(take)['offset_px'] == saved['offset_px']
+
+
+def test_tip_button_reports_a_missing_dot(tmp_path):
+    from smart_note.capture.record_video import TipCapture
+
+    class Reader:
+        def read(self):
+            return (*(9.81 * UP), 0., 0., 0.)
+
+        def close(self):
+            pass
+
+    blank = np.full((480, 640, 3), 200, np.uint8)
+    tip = TipCapture(tmp_path, reader=Reader)
+    tip.press(blank)
+    tip.frame(blank, (10., 10.))
+    tip.press(blank)
+    for _ in range(3):
+        tip.frame(blank, None)
+    assert tip.label() == 'TIP failed | No new dot found'
+    assert not (tmp_path / tc.FILE).exists()
+
+
+def test_tip_key_and_touch_button():
+    import pygame as pg
+    from types import SimpleNamespace
+    from smart_note.capture.record_video import guided_input
+
+    def run(event, tip=True, ready=True):
+        return guided_input(SimpleNamespace(events=lambda size: [event]), (320, 240), ready, False, True, tip)
+    assert run(pg.event.Event(pg.KEYDOWN, key=pg.K_UNKNOWN, pin=27)) == ('tip', False)
+    assert run(pg.event.Event(pg.KEYDOWN, key=pg.K_UNKNOWN, pin=27), tip=False) == (None, True)
+    assert run(pg.event.Event(pg.KEYDOWN, key=pg.K_UNKNOWN, pin=27), ready=False) == (None, True)
+    # Four buttons: Start, CAL, TIP, Cancel.
+    assert run(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(200, 220)))[0] == 'tip'
+    assert run(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(120, 220)))[0] == 'cal'
+    assert run(pg.event.Event(pg.MOUSEBUTTONDOWN, button=1, pos=(300, 220)))[0] == 'cancel'
