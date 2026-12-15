@@ -538,6 +538,15 @@ class VideoFrames:
         self.cap.release()
 
 
+def video_reference(frames, photo, count=6):
+    """Median of the last registered frames, in the photo's exposure."""
+    tail = []
+    for i in range(max(0, len(frames) - count), len(frames)):
+        gray = _gray(frames[i]).astype(np.float32)
+        tail.append(gray / exposure_gain(gray, photo))
+    return np.median(tail, axis=0).astype(np.float32)
+
+
 class Registered:
     """Frames moved onto the final photo, warped only when requested."""
 
@@ -582,7 +591,11 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
     params = dict(params)
     params['_after_sat'] = saturation_reference(frames)
     shifts, registered = register_frames(frames, after, mask)
-    states, (ys, xs), _ = ink_states(Registered(frames, shifts), before, after, mask, params)
+    aligned = Registered(frames, shifts)
+    # Score ink against the video's own last frames (hands out by then): a photo
+    # averaged over several frames shows sharp, thin ink lighter than any single frame.
+    after = video_reference(aligned, after)
+    states, (ys, xs), _ = ink_states(aligned, before, after, mask, params)
     frames.close()
     lower, upper = brackets(states, t, params)
     if led is not None:
