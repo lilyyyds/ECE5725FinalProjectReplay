@@ -554,7 +554,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                  with_imu=False, address=0x6A, session_id='video_round_01',
                  display_size=(640,480), tracker=None, guided=False, fullscreen=False, controls=None,
                  cal_state=None, green_led=False, filter_preset='current', complementary=True,
-                 focus='auto', exposure='lock', write_hint='Write now'):
+                 focus='auto', exposure='lock', write_hint='Write now', mic='off'):
     import pygame
     from .record_imu import ISM330Reader, record_session
     if Path(folder).exists():
@@ -562,7 +562,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
     if (not math.isfinite(fps) or not 1 <= fps <= 120 or min(size) < 16 or
             any(v % 2 for v in size) or min(display_size) < 240):
         raise ValueError('Use even camera dimensions >=16, display >=240, and FPS 1..120')
-    camera = sensor = session = worker = None
+    camera = sensor = session = worker = audio = None
     stop = threading.Event()
     imu_result = {}
     cal_state = {} if cal_state is None else cal_state
@@ -684,6 +684,11 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
             session.meta['direction_marker'] = 'green_led'
             session.meta['led_tracker'] = 'halo_v2'
         session._metadata()
+        if mic not in (None, 'off'):
+            from .record_audio import AudioRecorder
+            audio = AudioRecorder(folder, origin, mic)
+            if audio.info['status'] != 'recording':
+                print(f"Microphone not recording: {audio.info['status']}", flush=True)
         if sensor is not None:
             def reopen():
                 nonlocal sensor
@@ -818,6 +823,8 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
         raise
     finally:
         stop.set()
+        if audio is not None and session:
+            session.meta['audio'] = audio.stop()
         if led_stream:
             led_stream.close()
         if cal_worker:

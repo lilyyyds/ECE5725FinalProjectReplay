@@ -62,7 +62,7 @@ def _record(args, controls, folder, cal_state, hint='Write now'):
                         filter_preset=getattr(args,'imu_filter','current'),
                         complementary=not getattr(args,'gyro_only',False),
                         focus=getattr(args,'focus','auto'), exposure=getattr(args,'exposure','lock'),
-                        write_hint=hint)
+                        write_hint=hint, mic=getattr(args,'mic','off'))
 
 
 def _run(args, controls, cal_state=None):

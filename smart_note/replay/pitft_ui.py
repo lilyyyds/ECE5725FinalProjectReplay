@@ -38,7 +38,8 @@ def menu_text(name, report):
     imu = report.get('observed', {}).get('imu_used')
     traced = report.get('traced', {})
     detail = dict(traced=('LED + IMU' if traced.get('tip_source') == 'led_gyro' else 'LED')
-                  + (' + video' if report.get('observed', {}).get('frames') else '') + ', pen path',
+                  + (' + video' if report.get('observed', {}).get('frames') else '')
+                  + (' + mic' if traced.get('mic') else '') + ', pen path',
                   observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
                   image='order guessed from photo', video='old video timing',
                   estimated='LED + IMU, line estimate',

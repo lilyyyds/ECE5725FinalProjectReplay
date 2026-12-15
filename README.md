@@ -246,6 +246,31 @@ start of a line at the end (022, "suppose") replays last. Small leftovers
 remain where the LED was hidden. Studio builds Observed by default
 (`--no-observed` skips it); Traced adds about 5-20 s per take on a Mac.
 
+### Microphone (pen on paper)
+
+A USB microphone on the desk hears the pen on the paper. Studio records it
+with `arecord` while it records the video (`--mic auto`, the default, takes
+the first USB capture card; `--mic plughw:2,0` picks one; `--mic off`). The
+file is `audio.wav` (16 kHz); its start on the session clock is taken from
+its end (stop time minus its length), good to about 20 ms.
+
+Two test recordings (writing, holding the pen still, writing in the air,
+tapping) showed:
+
+- writing is 30-48 dB over the room noise in 2.5-8 kHz, one burst per stroke;
+  holding the pen still is silent; taps are bursts shorter than 0.13 s;
+- slow writing is not always audible: the pen went quiet for up to 0.74 s
+  inside a word.
+
+So Traced uses the sound in two ways only: hearing the pen marks it as
+writing (even when it moves fast, as in quick cursive), and silence counts
+as pen up only where it is too long for writing (over 0.9 s) or before the
+pen is first heard and after it is last heard - bringing the pen in and
+taking it away, which otherwise can be mistaken for writing. Shorter
+silences say nothing. Speech falls into the same band (s, sh): do not talk
+while recording. `quality.json` reports the audio under `audio`, and the
+Traced line in the mode list shows `+ mic` when the pen was heard.
+
 ### Observed mode (video ink timing + LED)
 
 Observed is the measured replay: it times each ink pixel by when it appears in

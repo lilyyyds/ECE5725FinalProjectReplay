@@ -139,6 +139,9 @@ def parser():
     studio.add_argument('--imu-filter', choices=['current','light','strong','lowpass_only'], default='current')
     studio.add_argument('--gyro-only', action='store_true', help='Disable accelerometer tilt correction')
     studio.add_argument('--address', type=lambda s:int(s,0), choices=[0x6A,0x6B], default=0x6A)
+    studio.add_argument('--mic', default='auto', metavar='DEVICE',
+                        help='Microphone that hears the pen on the paper: auto (first USB capture card; '
+                             'default), off, or an ALSA device such as plughw:2,0')
     studio.add_argument('--fullscreen', action='store_true')
     studio.add_argument('--size', nargs=2, type=int, default=[320,240])
     studio.add_argument('--touch-device', default='auto', help='auto, sdl, or /dev/input/eventN')

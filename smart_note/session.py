@@ -342,19 +342,34 @@ def process(folder, output, ocr='auto', retrack=False, use_led=True, observed=Fa
     if observed:
         # Slow on a Pi (minutes per take); off unless asked for.
         seen = observe(folder, output, report, use_led)
+    sound = hear(folder, report)
     if led is not None and use_led:
-        traced(folder, output, report, led, ink, offset, seen)
+        traced(folder, output, report, led, ink, offset, seen, sound)
     save_report(output/'quality.json',report)
     return report
 
 
-def traced(folder, output, report, led, ink, offset, seen=None):
+def hear(folder, report):
+    """Pen-on-paper sound from the take's microphone recording, if it has one."""
+    from .audio_contact import load_sound
+    try:
+        sound = load_sound(folder)
+    except (ValueError, OSError, KeyError) as exc:
+        report['audio'] = dict(error=str(exc))
+        return None
+    if sound is not None:
+        report['audio'] = sound['info']
+    return sound
+
+
+def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
     """Traced mode: the measured pen path matched onto the ink centreline.
 
     Tip path: LED + gyro from Fused when it succeeded (125 Hz), otherwise the
     LED alone with the LED-to-tip offset that best fits the ink. With Observed,
     the video brackets forbid writing ink that is still blank, and its times
-    replace ink the path never reached.
+    replace ink the path never reached. With a microphone recording, hearing
+    the pen on the paper marks when it writes.
     """
     from .replay.trace import trace, global_offset
     from .replay.observed import compress_pauses
@@ -369,11 +384,16 @@ def traced(folder, output, report, led, ink, offset, seen=None):
             shift, _ = global_offset(points[:,1:], ink)
             t, tip, source = points[:,0], points[:,1:] + shift, 'led'
         brackets = (seen['lower'], seen['upper'], seen['xy']) if seen is not None else (None, None, None)
-        times, info, _ = trace(t, tip, ink, *brackets)
+        prior = None
+        if sound is not None:
+            from .audio_contact import contact_from_sound
+            prior = contact_from_sound(t, sound)
+        times, info, _ = trace(t, tip, ink, *brackets, sound=prior)
     except (ValueError, OSError, KeyError, IndexError, cv2.error) as exc:
         report['traced'] = dict(error=str(exc))
         return
     info['tip_source'] = source
+    info['mic'] = bool(sound is not None and sound['info']['pen_heard'])
     if seen is not None:
         # Ink the path never reached, or reached while the video still shows
         # blank paper, keeps the time the video saw it appear.

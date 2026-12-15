@@ -208,8 +208,13 @@ def decode(t, tip, coords, idx, dist, lower=None, upper=None, contact=None, para
     return np.where(state == s, -1, state)
 
 
-def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PARAMS):
-    """Reveal time per ink pixel from a matched pen path. Returns (times, info)."""
+def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PARAMS, sound=None):
+    """Reveal time per ink pixel from a matched pen path. Returns (times, info).
+
+    `sound` is a contact prior from the microphone at the tip times (NaN where
+    there is none): hearing the pen overrides the speed rule (fast cursive),
+    silence lowers the chance that the pen is writing.
+    """
     h, w = mask.shape
     scale = w / 640.
     coords, skeleton = centreline(mask)
@@ -218,6 +223,7 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
     ok = np.isfinite(tip).all(axis=1)
     t, tip = t[ok], tip[ok]
     contact = None if contact is None else contact[ok]
+    sound = None if sound is None else np.asarray(sound, float)[ok]
     keep, last = [], -np.inf
     for k, stamp in enumerate(t):
         if stamp - last >= .98 / params['rate_hz']:
@@ -225,9 +231,15 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
             last = stamp
     t, tip = t[keep], tip[keep]
     contact = None if contact is None else contact[keep]
+    sound = None if sound is None else sound[keep]
     fixed = correct_offset(t, tip, coords, mask.shape, params)
     moving = contact_from_speed(t, fixed, scale, params)
     contact = moving if contact is None else np.minimum(contact, moving)
+    if sound is not None:
+        heard = np.isfinite(sound) & (sound >= .5)
+        quiet = np.isfinite(sound) & (sound < .5)
+        contact = np.where(heard, np.maximum(contact, np.nan_to_num(sound)), contact)
+        contact = np.where(quiet, np.minimum(contact, np.nan_to_num(sound, nan=1.)), contact)
     lo = up = None
     if lower is not None and xy is not None:
         at = np.full(mask.shape, -1, np.int64)
@@ -277,6 +289,7 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
     info = dict(method='traced_path', samples=int(len(t)), centreline_px=int(len(coords)),
                 reached_fraction=float(visited.mean()), timed_fraction=float(timed.mean()),
                 pen_lifts=lifts, on_ink_fraction=float((state >= 0).mean()),
+                sound_heard_fraction=None if sound is None else float(np.mean(np.nan_to_num(sound) >= .5)),
                 offset_correction_px=float(np.median(np.linalg.norm(fixed - tip, axis=1))),
                 start_s=float(np.min(first[timed])), end_s=float(np.max(first[timed])))
     return times, info, dict(state=state, coords=coords, tip=fixed, t=t)
