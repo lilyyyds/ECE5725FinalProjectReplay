@@ -36,7 +36,9 @@ def test_missing_led_and_uncorrelated_gyro_rejected():
     ink = np.zeros((480, 640), bool)
     with pytest.raises(ValueError, match='Weak gyro'):
         fuse(led, imu, ink, ink, 0, 1.9)
-    led[10:19, 1:] = np.nan
+    led[10:19, 1:] = np.nan             # 0.36 s gap, e.g. moving to the next line
+    assert len(writing_pass(led, 0, 1.9, 640)) == 50
+    led[5:25, 1:] = np.nan              # LED seen in only 60 % of the pass
     with pytest.raises(ValueError, match='continuity'):
         writing_pass(led, 0, 1.9, 640)
 

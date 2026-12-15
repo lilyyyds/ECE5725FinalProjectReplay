@@ -207,6 +207,12 @@ def changed_ink(photo, movie, meta, output, report):
     save_image(output/'new_ink_difference.png',np.clip(delta,0,255).astype(np.uint8))
     local = cv2.GaussianBlur(after,(0,0),7).astype(np.int16)-after
     changed = (delta >= 17) & ((local >= 7) | (delta >= 75))
+    # Ink is on paper: the edge of a dark object that moved a little (a sleeve,
+    # the desk, the stand) is not writing.
+    shade = np.minimum(cv2.GaussianBlur(paper,(0,0),7),cv2.GaussianBlur(after,(0,0),7))
+    off_paper = cv2.dilate((shade < .6*np.median(after)).astype(np.uint8),np.ones((15,15),np.uint8)) > 0
+    report['off_paper_fraction'] = round(float(off_paper.mean()),3)
+    changed &= ~off_paper
     core,mask = recover_strokes(paper,after,changed,stats['overlap_before'] < .9)
     report['ink_pixels'] = int(mask.sum())
     if mask.sum() < 8:

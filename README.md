@@ -76,6 +76,21 @@ combined, so each burst is aligned to its last frame and blurred frames are
 dropped before the median. The final color photo remains available in Photo
 mode.
 
+Only changes on the paper count as ink: dark areas (a sleeve, the desk, the
+camera stand) and a 15 px band around them are ignored, because a small
+shift of their edge looks like a new stroke.
+
+Focus: Studio runs one autofocus scan at start. On blank paper the scan can
+fail or stop far from the page (take 018 stopped at 8.8 dioptres, 11 cm),
+so a result outside 1.5-6 dioptres is not used. The lens is then set to the
+last good scan, saved in `data/camera_focus.json`, or to 2.6 dioptres
+(about 38 cm). Put some writing in view at start for the first scan.
+
+Fused with LED and gyro accepts LED gaps of up to 2 s (moving to the next
+line, the hand hiding the LED) and IMU gaps of up to 0.3 s; the gyro bridges
+them. Before, one gap over 0.25 s (LED) or 0.05 s (IMU) dropped the LED or
+the whole IMU replay.
+
 At startup, look for `Studio | Registered ink v3` in the terminal.
 Studio matches patches of old writing to align the starting page with the
 final photo before comparing brightness. It ignores the outer 5% when matching landmarks and estimates shifts, rotation

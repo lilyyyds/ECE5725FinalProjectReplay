@@ -164,9 +164,13 @@ class SteadyBurst:
 
 
 class CameraStream:
-    def __init__(self, backend, device, size, fps, focus='auto'):
+    PAGE_LENS = (1.5, 6.)      # dioptres: the page is 17-65 cm away
+    DEFAULT_LENS = 2.6         # about 38 cm, what successful scans found
+
+    def __init__(self, backend, device, size, fps, focus='auto', focus_memory=None):
         self.backend, self.camera = backend, None
         self.settings = {}
+        self.focus_memory = focus_memory
         try:
             if backend == 'picamera2':
                 from picamera2 import Picamera2
@@ -226,8 +230,18 @@ class CameraStream:
                             ok = state == 2
                             break
                 lens = self.camera.capture_metadata().get('LensPosition')
-                return dict(mode=mode, status='ok' if ok else 'scan failed, lens kept',
-                            lens_position=None if lens is None else float(lens))
+                low, high = self.PAGE_LENS
+                if ok and lens is not None and low <= lens <= high:
+                    self._remember_lens(float(lens))
+                    return dict(mode=mode, status='ok', lens_position=float(lens))
+                # Blank paper gives the scan nothing to lock on, and it can stop at
+                # a lens position far from the page. The camera does not move, so
+                # the last good position is still right.
+                saved = self._saved_lens()
+                fallback = saved if saved is not None else self.DEFAULT_LENS
+                self.camera.set_controls({'AfMode': AF_MANUAL, 'LensPosition': fallback})
+                return dict(mode=mode, status='scan failed, used '+('saved' if saved is not None else 'default')+' lens',
+                            lens_position=fallback, scan_lens_position=None if lens is None else float(lens))
             position = float(mode)
             if not 0 <= position <= 32:
                 raise ValueError('Lens position must be 0..32 dioptres')
@@ -236,6 +250,22 @@ class CameraStream:
         except Exception as exc:
             print(f'Camera focus not set ({type(exc).__name__}) {exc}', flush=True)
             return dict(mode=mode, status='error', error=str(exc))
+
+    def _saved_lens(self):
+        try:
+            lens = float(json.loads(Path(getattr(self, 'focus_memory', None)).read_text())['lens_position'])
+        except (TypeError, OSError, ValueError, KeyError):
+            return None
+        low, high = self.PAGE_LENS
+        return lens if low <= lens <= high else None
+
+    def _remember_lens(self, lens):
+        if getattr(self, 'focus_memory', None) is None:
+            return
+        try:
+            Path(self.focus_memory).write_text(json.dumps(dict(lens_position=lens)))
+        except OSError:
+            pass
 
     def lock_exposure(self):
         """Freeze auto exposure and white balance at their current values.
@@ -583,7 +613,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
         display_size = screen.get_size()
         pygame.display.set_caption('Video Tip Capture')
         font = pygame.font.Font(None,18)
-        camera = CameraStream(backend,device,size,fps,focus)
+        camera = CameraStream(backend,device,size,fps,focus,Path(folder).parent/'camera_focus.json')
         hidden = False
         if guided:
             pygame.mouse.set_visible(False)

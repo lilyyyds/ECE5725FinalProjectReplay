@@ -268,12 +268,30 @@ def test_camera_focuses_on_the_page_and_locks_exposure(monkeypatch):
     assert 'AwbEnable' not in old.set and 'AfMode' not in old.set
 
 
+def test_failed_or_far_focus_scan_uses_the_last_good_lens(monkeypatch, tmp_path):
+    import smart_note.capture.record_video as module
+    monkeypatch.setattr(module.time, 'sleep', lambda s: None)
+    memory = tmp_path / 'camera_focus.json'
+    good = FakePicamera(['AfMode', 'LensPosition'])
+    stream = stream_with(good)
+    stream.focus_memory = memory
+    assert stream.focus('auto')['status'] == 'ok'               # 3.7 dioptres is saved
+    lost = FakePicamera(['AfMode', 'LensPosition'])
+    lost.capture_metadata = lambda: dict(LensPosition=8.8)      # 'succeeded' at 11 cm
+    stream = stream_with(lost)
+    stream.focus_memory = memory
+    result = stream.focus('auto')
+    assert result['status'] == 'scan failed, used saved lens' and result['scan_lens_position'] == 8.8
+    assert lost.set['AfMode'] == module.AF_MANUAL and lost.set['LensPosition'] == 3.7
+
+
 def test_camera_problems_never_stop_recording(monkeypatch):
     import smart_note.capture.record_video as module
     monkeypatch.setattr(module.time, 'sleep', lambda s: None)
     broken = FakePicamera(['AfMode', 'AeEnable'], af_ok=False)
     stream = stream_with(broken)
-    assert stream.focus('auto')['status'] == 'scan failed, lens kept'
+    result = stream.focus('auto')
+    assert result['status'] == 'scan failed, used default lens' and broken.set['LensPosition'] == 2.6
     broken.set_controls = lambda controls: (_ for _ in ()).throw(RuntimeError('control rejected'))
     assert stream.focus('5')['status'] == 'error'
     assert stream.lock_exposure()['status'] == 'error'

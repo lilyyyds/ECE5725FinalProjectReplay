@@ -13,6 +13,9 @@ from .sensor_route import attitude_adjustment, resolve_contacts, row_transfers, 
 from .connected import bridge_contact, shape_passes
 
 
+# Moving to the next line or a word gap can hide the LED for a while; the gyro
+# bridges it. Longer gaps leave too much to dead reckoning.
+MAX_LED_GAP_S = 2.
 def writing_pass(led, start, stop, width, taps=()):
     """Include early strokes before impact detection and exclude fast withdrawal."""
     scale = width / 640.
@@ -41,7 +44,7 @@ def writing_pass(led, start, stop, width, taps=()):
             break
     rows = led[(led[:, 0] >= start) & (led[:, 0] <= end)]
     ok = np.isfinite(rows[:, 1:]).all(axis=1)
-    if ok.sum() < 14 or ok.mean() < .70 or np.diff(rows[ok, 0]).max() > .25:
+    if ok.sum() < 14 or ok.mean() < .70 or np.diff(rows[ok, 0]).max() > MAX_LED_GAP_S:
         raise ValueError('LED coverage or continuity too low')
     return rows
 
