@@ -90,9 +90,14 @@ class VideoSession:
         self._metadata()
 
 
+AF_MANUAL, AF_AUTO, AF_CONTINUOUS = 0, 1, 2   # libcamera AfMode values
+MANUAL = 1                                     # libcamera ExposureTimeMode / AnalogueGainMode
+
+
 class CameraStream:
-    def __init__(self, backend, device, size, fps):
+    def __init__(self, backend, device, size, fps, focus='auto'):
         self.backend, self.camera = backend, None
+        self.settings = {}
         try:
             if backend == 'picamera2':
                 from picamera2 import Picamera2
@@ -102,6 +107,7 @@ class CameraStream:
                     main={'size':tuple(size),'format':'RGB888'},controls={'FrameRate':fps}))
                 self.camera.start()
                 time.sleep(1)
+                self.settings['focus'] = self.focus(focus)
             elif backend == 'opencv':
                 self.camera = cv2.VideoCapture(device)
                 self.camera.set(cv2.CAP_PROP_FRAME_WIDTH,size[0])
@@ -114,6 +120,81 @@ class CameraStream:
         except BaseException:
             self.close()
             raise
+
+    def _has(self, name):
+        try:
+            return name in self.camera.camera_controls
+        except Exception:
+            return False
+
+    def focus(self, mode='auto'):
+        """Focus on the page: one autofocus scan that then holds, continuous, a fixed
+        lens position in dioptres (1 / distance in metres), or off (driver default).
+
+        The page is 20-40 cm away; the driver default lens position is set for far
+        scenes, so without this the page can be out of focus."""
+        mode = str(mode).lower()
+        if self.backend != 'picamera2' or mode == 'off':
+            return dict(mode='off')
+        if not self._has('AfMode'):
+            return dict(mode=mode, status='camera has no autofocus')
+        try:
+            if mode == 'continuous':
+                self.camera.set_controls({'AfMode': AF_CONTINUOUS})
+                return dict(mode=mode, status='ok')
+            if mode == 'auto':
+                self.camera.set_controls({'AfMode': AF_AUTO})
+                cycle = getattr(self.camera, 'autofocus_cycle', None)
+                if cycle is not None:
+                    ok = bool(cycle())
+                else:
+                    # Older Picamera2: trigger a scan and wait for Focused (2) or Failed (3).
+                    self.camera.set_controls({'AfTrigger': 0})
+                    end, ok = time.monotonic() + 3., False
+                    while time.monotonic() < end:
+                        state = self.camera.capture_metadata().get('AfState')
+                        if state in (2, 3):
+                            ok = state == 2
+                            break
+                lens = self.camera.capture_metadata().get('LensPosition')
+                return dict(mode=mode, status='ok' if ok else 'scan failed, lens kept',
+                            lens_position=None if lens is None else float(lens))
+            position = float(mode)
+            if not 0 <= position <= 32:
+                raise ValueError('Lens position must be 0..32 dioptres')
+            self.camera.set_controls({'AfMode': AF_MANUAL, 'LensPosition': position})
+            return dict(mode='manual', status='ok', lens_position=position)
+        except Exception as exc:
+            print(f'Camera focus not set ({type(exc).__name__}) {exc}', flush=True)
+            return dict(mode=mode, status='error', error=str(exc))
+
+    def lock_exposure(self):
+        """Freeze auto exposure and white balance at their current values.
+
+        Auto exposure otherwise shifts paper brightness by more than the ink contrast
+        while the hand moves in and out of view. Call with the page in view and no hand."""
+        if self.backend != 'picamera2':
+            return dict(status='not supported by this backend')
+        try:
+            meta = self.camera.capture_metadata()
+            controls = {}
+            if self._has('ExposureTimeMode'):        # libcamera 0.5 and later
+                controls.update(ExposureTimeMode=MANUAL, AnalogueGainMode=MANUAL)
+            else:
+                controls['AeEnable'] = False
+            controls.update(ExposureTime=int(meta['ExposureTime']), AnalogueGain=float(meta['AnalogueGain']))
+            if self._has('AwbEnable') and meta.get('ColourGains'):
+                controls.update(AwbEnable=False, ColourGains=tuple(float(g) for g in meta['ColourGains']))
+            self.camera.set_controls(controls)
+            time.sleep(.2)                              # a few frames for the controls to apply
+            locked = dict(status='locked', exposure_us=controls['ExposureTime'],
+                          analogue_gain=controls['AnalogueGain'])
+            if 'ColourGains' in controls:
+                locked['colour_gains'] = list(controls['ColourGains'])
+            return locked
+        except Exception as exc:
+            print(f'Camera exposure not locked ({type(exc).__name__}) {exc}', flush=True)
+            return dict(status='error', error=str(exc))
 
     def read(self):
         if self.backend == 'picamera2':
@@ -207,7 +288,8 @@ def led_preview(frame, observation):
 def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                  with_imu=False, address=0x6A, session_id='video_round_01',
                  display_size=(640,480), tracker=None, guided=False, fullscreen=False, controls=None,
-                 cal_state=None, green_led=False, filter_preset='current', complementary=True):
+                 cal_state=None, green_led=False, filter_preset='current', complementary=True,
+                 focus='auto', exposure='lock'):
     import pygame
     from .record_imu import ISM330Reader, record_session
     if Path(folder).exists():
@@ -265,7 +347,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
         display_size = screen.get_size()
         pygame.display.set_caption('Video Tip Capture')
         font = pygame.font.Font(None,18)
-        camera = CameraStream(backend,device,size,fps)
+        camera = CameraStream(backend,device,size,fps,focus)
         hidden = False
         if guided:
             pygame.mouse.set_visible(False)
@@ -309,9 +391,16 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                     raise
                 imu_result.update(status='error', error=str(exc))
                 print(f'IMU unavailable, continuing with video only: {exc}', flush=True)
+        camera_settings = dict(getattr(camera,'settings',{}))
+        if exposure == 'lock' and hasattr(camera,'lock_exposure'):
+            # Start is pressed with the page in view and hands out of it.
+            camera_settings['exposure'] = camera.lock_exposure()
+        else:
+            camera_settings['exposure'] = dict(status='auto')
         origin = time.monotonic_ns()
         session = VideoSession(folder,fps,origin)
-        session.meta.update(camera_backend=backend,session_id=session_id,imu_enabled=with_imu)
+        session.meta.update(camera_backend=backend,session_id=session_id,imu_enabled=with_imu,
+                            camera_settings=camera_settings)
         if led:
             led_stream = (Path(folder)/'led.csv').open('x',newline='')
             led_csv = csv.writer(led_stream)

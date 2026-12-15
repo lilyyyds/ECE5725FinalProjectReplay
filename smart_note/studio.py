@@ -66,7 +66,8 @@ def _run(args, controls):
                             guided=True, fullscreen=args.fullscreen, controls=controls,
                             cal_state=cal_state, green_led=getattr(args,'green_led',False),
                             filter_preset=getattr(args,'imu_filter','current'),
-                            complementary=not getattr(args,'gyro_only',False))
+                            complementary=not getattr(args,'gyro_only',False),
+                            focus=getattr(args,'focus','auto'), exposure=getattr(args,'exposure','lock'))
         if meta.get('latest_photo'):
             latest = root/'latest.txt'
             # This pointer stays valid when raw video is discarded.

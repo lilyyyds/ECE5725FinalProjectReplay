@@ -172,6 +172,7 @@ def test_live_capture_preserves_frames_after_camera_fault(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match='disconnected'):
         module.record_video(tmp_path/'capture',backend='opencv',size=(120,80),display_size=(320,240))
     metadata=json.loads((tmp_path/'capture'/'metadata.json').read_text())
+    assert metadata['camera_settings']['exposure'] == {'status': 'auto'}
     assert metadata['status'] == 'error'
     assert metadata['frames'] == 3
     assert Camera.closed
@@ -220,3 +221,71 @@ def test_live_multiple_contact_events_create_segment_break(tmp_path,monkeypatch)
         rows=list(csv.DictReader(f))
     assert rows[0]['pen_down']==rows[1]['pen_down']=='1'
     assert rows[1]['segment_start']=='1'
+
+
+class FakePicamera:
+    """Stands in for Picamera2: records the controls the stream sets."""
+    def __init__(self, controls, af_ok=True):
+        self.camera_controls = dict.fromkeys(controls)
+        self.set = {}
+        self.af_ok = af_ok
+
+    def set_controls(self, controls):
+        self.set.update(controls)
+
+    def autofocus_cycle(self):
+        return self.af_ok
+
+    def capture_metadata(self):
+        return dict(ExposureTime=12000, AnalogueGain=2.5, ColourGains=(1.8, 1.4), LensPosition=3.7, AfState=2)
+
+
+def stream_with(fake):
+    from smart_note.capture.record_video import CameraStream
+    stream = object.__new__(CameraStream)
+    stream.backend, stream.camera, stream.settings = 'picamera2', fake, {}
+    return stream
+
+
+def test_camera_focuses_on_the_page_and_locks_exposure(monkeypatch):
+    import smart_note.capture.record_video as module
+    monkeypatch.setattr(module.time, 'sleep', lambda s: None)
+    new = FakePicamera(['AfMode', 'LensPosition', 'ExposureTimeMode', 'AnalogueGainMode', 'AwbEnable'])
+    stream = stream_with(new)
+    assert stream.focus('auto') == dict(mode='auto', status='ok', lens_position=3.7)
+    assert new.set['AfMode'] == module.AF_AUTO
+    assert stream.focus('4') == dict(mode='manual', status='ok', lens_position=4.0)
+    assert new.set['AfMode'] == module.AF_MANUAL and new.set['LensPosition'] == 4.0
+    locked = stream.lock_exposure()
+    assert locked['status'] == 'locked' and locked['exposure_us'] == 12000
+    assert new.set['ExposureTimeMode'] == new.set['AnalogueGainMode'] == module.MANUAL
+    assert new.set['AwbEnable'] is False and new.set['ColourGains'] == (1.8, 1.4)
+    # Older libcamera uses AeEnable; cameras without a focus motor skip focusing.
+    old = FakePicamera(['AeEnable'])
+    stream = stream_with(old)
+    assert stream.focus('auto')['status'] == 'camera has no autofocus'
+    assert stream.lock_exposure()['status'] == 'locked' and old.set['AeEnable'] is False
+    assert 'AwbEnable' not in old.set and 'AfMode' not in old.set
+
+
+def test_camera_problems_never_stop_recording(monkeypatch):
+    import smart_note.capture.record_video as module
+    monkeypatch.setattr(module.time, 'sleep', lambda s: None)
+    broken = FakePicamera(['AfMode', 'AeEnable'], af_ok=False)
+    stream = stream_with(broken)
+    assert stream.focus('auto')['status'] == 'scan failed, lens kept'
+    broken.set_controls = lambda controls: (_ for _ in ()).throw(RuntimeError('control rejected'))
+    assert stream.focus('5')['status'] == 'error'
+    assert stream.lock_exposure()['status'] == 'error'
+    opencv = stream_with(None)
+    opencv.backend = 'opencv'
+    assert opencv.focus('auto') == dict(mode='off')
+    assert opencv.lock_exposure()['status'] == 'not supported by this backend'
+
+
+def test_focus_option_rejects_nonsense():
+    from smart_note.cli import parser
+    assert parser().parse_args(['studio', '--focus', '4.5']).focus == '4.5'
+    assert parser().parse_args(['studio']).focus == 'auto' and parser().parse_args(['studio']).exposure == 'lock'
+    with pytest.raises(SystemExit):
+        parser().parse_args(['studio', '--focus', 'sharp'])

@@ -15,6 +15,25 @@ Omit `--with-imu` for camera-only use. Studio requests 640x480 at 30 FPS,
 a 320x240 display and optional 100 Hz IMU polling. Use `--backend opencv`
 for a USB camera. The original `ui` and `record-video` commands remain available.
 
+Camera focus and exposure (Picamera2 only). The page is 20-40 cm from the
+lens, closer than the driver's default focus, and auto exposure shifts paper
+brightness by more than the ink contrast while the hand moves. By default
+Studio therefore runs one autofocus scan when the preview opens and keeps the
+lens there, and locks exposure and white balance when Start is pressed (page in
+view, hands out). The values used are saved under `camera_settings` in each
+recording's `metadata.json`.
+
+| Option | Meaning |
+|---|---|
+| `--focus auto` | One autofocus scan, then hold (default) |
+| `--focus 4` | Fixed lens position in dioptres = 1 / distance in metres (4 = 25 cm) |
+| `--focus continuous` | Keep refocusing (may hunt when the hand enters) |
+| `--focus off` | Driver default, the previous behaviour |
+| `--exposure auto` | Leave auto exposure and white balance on, the previous behaviour |
+
+Cameras without a focus motor skip focusing. If a control is rejected, Studio
+prints a warning and keeps recording.
+
 1. Studio opens a full-screen camera preview with overlaid controls. Position the
    paper. With the IMU enabled, rest the pen on a stationary table, tap CAL
    (C or GPIO 22) and wait about 2.4 seconds for CAL OK. CAL samples in memory.

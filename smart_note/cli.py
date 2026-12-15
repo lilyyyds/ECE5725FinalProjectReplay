@@ -145,6 +145,22 @@ def parser():
     studio.add_argument('--touch-rotation', type=int, choices=[0,90,180,270], default=270)
     studio.add_argument('--no-gpio', action='store_true')
     studio.add_argument('--input-test', action='store_true', help='Check touch and GPIO without recording')
+    def focus_mode(value):
+        value = value.lower()
+        if value in ('auto','continuous','off'):
+            return value
+        try:
+            if 0 <= float(value) <= 32:
+                return value
+        except ValueError:
+            pass
+        raise argparse.ArgumentTypeError('use auto, continuous, off, or dioptres 0..32')
+    for command in (studio, video):
+        command.add_argument('--focus', default='auto', metavar='MODE', type=focus_mode,
+                             help='auto (scan once, then hold; default), continuous, off, or a lens '
+                                  'position in dioptres = 1 / distance in metres, e.g. 4 for 25 cm')
+        command.add_argument('--exposure', choices=('lock','auto'), default='lock',
+                             help='lock exposure and white balance when recording starts (default) or leave auto')
     studio.add_argument('--open', type=Path, metavar='SESSION',
                         help='Show an already processed recording (e.g. data/writing_000009) without recording')
     process = commands.add_parser('process-session', help='Analyze and compare a saved fixed-camera session')
@@ -211,7 +227,8 @@ def main(argv=None):
             else:
                 from .capture.record_video import record_video
                 report=record_video(args.out,args.backend,args.device,tuple(args.camera_size),args.fps,
-                                    args.with_imu,args.address,args.session_id,tuple(args.display_size),tracker)
+                                    args.with_imu,args.address,args.session_id,tuple(args.display_size),tracker,
+                                    focus=args.focus,exposure=args.exposure)
             print(json.dumps(report,indent=2))
         elif args.command == 'video-replay':
             from .replay.video_timing import attach_video_timing
