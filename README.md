@@ -144,14 +144,19 @@ It is a button in the preview, like CAL, and it is not timed. Start Studio
 as usual with `--with-imu --green-led`; the preview then shows
 Start | CAL | TIP | Cancel (GPIO 27 is TIP; touch the view to hide the labels).
 
-1. Hands and pen out of view, press TIP. The screen shows
-   `TIP 0s | Dot, rock, lift, then TIP` and a seconds counter. Take your time.
+1. Press TIP. If the pen is still in view the label says
+   `TIP | Pen out of view first`; the clean page is photographed only once
+   the LED is gone and the view is still for about 0.3 s. Then the label
+   becomes `TIP 0s | Dot, rock, lift, then TIP` with a seconds counter.
+   Take your time.
 2. Press the tip down in a corner of the page to make one small dot.
    Keep the tip on the dot.
 3. Rock the pen forward, back, left and right (15-30 degrees) for a few seconds.
-4. Lift straight up, move hand and pen out of view, press TIP again.
+4. Lift straight up and press TIP again; you may still hold the pen.
+   The label says `TIP | Move hand and pen out of view` until the view is
+   clear and still, then photographs the dot and fits.
 5. The label shows `TIP OK | tip dx,dy px from LED`, or `TIP failed | reason`
-   (press TIP again to retry). Then press Start and write as usual.
+   (press TIP again to retry with a new dot). Then press Start and write.
 
 The new dot is the true tip position. Each LED sample while the pen pivots
 gives one offset (tip - LED); the IMU is read during the same time for the

@@ -298,12 +298,20 @@ def led_preview(frame, observation):
 
 
 class TipCapture:
-    """Untimed pivot calibration in the preview: the first TIP starts, the second TIP ends."""
+    """Untimed pivot calibration in the preview: the first TIP starts, the second TIP ends.
+
+    The pen may still be in view when TIP is pressed (one hand holds it, the
+    other presses). The clean page is photographed only once the LED has been
+    gone and the view steady for CLEAR_FRAMES frames.
+    """
+    CLEAR_FRAMES = 8
+    STEADY_GRAY = 2.5
+    TIMEOUT_S = 30.
 
     def __init__(self, root, address=0x6A, reader=None):
         self.root, self.address = Path(root), address
         self.reader = reader
-        self.phase = None          # None, 'rocking' or 'finishing'
+        self.phase = None          # None, 'clear_before', 'rocking' or 'clear_after'
         self.message = None
         self.result = None
 
@@ -311,18 +319,21 @@ class TipCapture:
     def active(self):
         return self.phase is not None
 
-    def press(self, frame):
+    def press(self, frame=None):
         if self.phase is None:
             self.t0 = time.monotonic_ns()
             self.before, self.after, self.led, self.imu = [], [], [], []
             self.error, self.message, self.result = None, None, None
             self.stop = threading.Event()
-            self.before.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
             self.worker = threading.Thread(target=self._read_imu, daemon=True)
             self.worker.start()
-            self.phase = 'rocking'
+            self._wait_clear('clear_before')
         elif self.phase == 'rocking':
-            self.phase = 'finishing'
+            self._wait_clear('clear_after')
+
+    def _wait_clear(self, phase):
+        self.phase = phase
+        self.recent, self.previous, self.waiting_since = [], None, time.monotonic()
 
     def _read_imu(self):
         try:
@@ -347,19 +358,32 @@ class TipCapture:
             return
         gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
         if self.phase == 'rocking':
-            if len(self.before) < 5:
-                self.before.append(gray)
             self.led.append((time.monotonic_ns()-self.t0, point))
-        else:
-            self.after.append(gray)
-            if len(self.after) >= 3:
+            return
+        small = cv2.resize(gray, (80,60), interpolation=cv2.INTER_AREA).astype(np.float32)
+        steady = self.previous is not None and np.abs(small-self.previous).mean() < self.STEADY_GRAY
+        self.previous = small
+        # A clear frame: no LED and nothing moving. Keep only an unbroken run.
+        self.recent = self.recent+[gray] if point is None and steady else []
+        if len(self.recent) >= self.CLEAR_FRAMES:
+            if self.phase == 'clear_before':
+                self.before = self.recent[-5:]
+                self.rocking_since = time.monotonic()
+                self.phase = 'rocking'
+            else:
+                self.after = self.recent[-3:]
                 self._finish()
+        elif time.monotonic()-self.waiting_since > self.TIMEOUT_S:
+            self.cancel()
+            self.message = 'TIP failed | View never cleared'
 
     def label(self):
+        if self.phase == 'clear_before':
+            return 'TIP | Pen out of view first'
         if self.phase == 'rocking':
-            return f'TIP {(time.monotonic_ns()-self.t0)/1e9:.0f}s | Dot, rock, lift, then TIP'
-        if self.phase == 'finishing':
-            return 'TIP | Hold still...'
+            return f'TIP {time.monotonic()-self.rocking_since:.0f}s | Dot, rock, lift, then TIP'
+        if self.phase == 'clear_after':
+            return 'TIP | Move hand and pen out of view'
         return self.message
 
     def cancel(self):

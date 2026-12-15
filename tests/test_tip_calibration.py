@@ -121,29 +121,51 @@ def test_observed_offset_vote_prefers_the_calibrated_offset():
     assert np.abs(np.median(offsets, axis=0) - near).max() <= 8
 
 
-def test_tip_button_runs_an_untimed_calibration_in_the_preview(tmp_path):
-    import time
-    from smart_note.capture.record_video import TipCapture
+class FlatReader:
+    def read(self):
+        return (*(9.81 * UP + np.random.normal(0, .02, 3)), 0., 0., 0.)
 
-    class Reader:
-        def read(self):
-            return (*(9.81 * UP + np.random.normal(0, .02, 3)), 0., 0., 0.)
+    def close(self):
+        pass
 
-        def close(self):
-            pass
 
+def _pages():
     blank = np.full((480, 640, 3), 200, np.uint8)
     dotted = blank.copy()
     cv2.circle(dotted, (300, 220), 2, (60, 60, 60), -1)
-    tip = TipCapture(tmp_path / 'data', reader=Reader)
-    tip.press(blank)
-    assert tip.active and 'then TIP' in tip.label()
+    with_pen = dotted.copy()
+    cv2.line(with_pen, (300, 220), (420, 330), (40, 40, 50), 14)       # pen and hand still on the page
+    cv2.circle(with_pen, (460, 360), 45, (120, 140, 170), -1)
+    return blank, dotted, with_pen
+
+
+def test_tip_button_waits_for_a_clear_view_at_both_presses(tmp_path):
+    import time
+    from smart_note.capture.record_video import TipCapture
+    blank, dotted, with_pen = _pages()
+    pen_lying = blank.copy()
+    cv2.line(pen_lying, (380, 300), (560, 330), (40, 40, 50), 14)
+    led = tuple(DOT - OFFSET)
+    tip = TipCapture(tmp_path / 'data', reader=FlatReader)
+    # First press while the pen still lies in view, as it often does.
+    tip.press()
+    for _ in range(20):
+        tip.frame(pen_lying, led)
+    assert tip.label() == 'TIP | Pen out of view first'
+    for _ in range(10):
+        tip.frame(blank, None)
+    assert tip.label().endswith('Dot, rock, lift, then TIP')
     start = time.monotonic()
     while time.monotonic() - start < 2.6:      # the user takes as long as they need
-        tip.frame(blank if time.monotonic() - start < .2 else dotted, tuple(DOT - OFFSET))
+        tip.frame(with_pen, led)
         time.sleep(1 / 30)
-    tip.press(blank)
-    for _ in range(3):
+    # Second press with the pen still on the page: nothing is photographed yet.
+    tip.press()
+    for _ in range(20):
+        tip.frame(with_pen, None)              # LED hidden by the hand, pen still there
+        tip.frame(dotted, led)
+    assert tip.active and tip.label() == 'TIP | Move hand and pen out of view'
+    for _ in range(10):
         tip.frame(dotted, None)
     assert not tip.active
     assert tip.label().startswith('TIP OK'), tip.label()
@@ -155,23 +177,24 @@ def test_tip_button_runs_an_untimed_calibration_in_the_preview(tmp_path):
 
 def test_tip_button_reports_a_missing_dot(tmp_path):
     from smart_note.capture.record_video import TipCapture
-
-    class Reader:
-        def read(self):
-            return (*(9.81 * UP), 0., 0., 0.)
-
-        def close(self):
-            pass
-
-    blank = np.full((480, 640, 3), 200, np.uint8)
-    tip = TipCapture(tmp_path, reader=Reader)
-    tip.press(blank)
+    blank, _, _ = _pages()
+    tip = TipCapture(tmp_path, reader=FlatReader)
+    tip.press()
+    for _ in range(10):
+        tip.frame(blank, None)
     tip.frame(blank, (10., 10.))
-    tip.press(blank)
-    for _ in range(3):
+    tip.press()
+    for _ in range(10):
         tip.frame(blank, None)
     assert tip.label() == 'TIP failed | No new dot found'
     assert not (tmp_path / tc.FILE).exists()
+
+
+def test_hand_left_in_the_photo_is_named_as_such():
+    blank, _, with_pen = _pages()
+    gray = lambda image: cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    with pytest.raises(ValueError, match='Hand or pen still in view'):
+        tc.find_dot(gray(blank), gray(with_pen))
 
 
 def test_tip_key_and_touch_button():

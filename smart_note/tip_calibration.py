@@ -54,6 +54,8 @@ def find_dot(before, after):
         raise ValueError('No new dot found: press the tip firmly enough to leave a mark')
     best = marks[0]
     size = max(stats[best, cv2.CC_STAT_WIDTH], stats[best, cv2.CC_STAT_HEIGHT])
+    if size > 120 * scale or stats[best, cv2.CC_STAT_AREA] > 1500 * scale ** 2:
+        raise ValueError('Hand or pen still in view: move both out before the photo')
     if size > 40 * scale:
         raise ValueError('The mark is a line, not a dot: keep the tip still while rocking')
     if len(marks) > 1 and stats[marks[1], cv2.CC_STAT_AREA] > .5 * stats[best, cv2.CC_STAT_AREA]:
