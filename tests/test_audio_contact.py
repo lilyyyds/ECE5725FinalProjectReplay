@@ -40,6 +40,25 @@ def _desk(seconds, bursts, seed=0):
     return x
 
 
+def test_a_toggling_tone_is_not_the_pen():
+    # Take 24 on the Pi: a loud narrow line near 3 kHz switched on and off
+    # between strokes. Its energy sits in the pen band, but only in one
+    # frequency, while paper scratch raises the whole band.
+    bursts = [(.5, .9), (2.4, 2.9)]
+    x = _desk(4., bursts, seed=3)
+    t = np.arange(len(x)) / RATE
+    tone = np.zeros(len(x))
+    for a, b in ((1.1, 1.6), (1.9, 2.2), (3.1, 3.7)):
+        m = (t >= a) & (t < b)
+        tone[m] = .5 * np.sin(2 * np.pi * 3070 * t[m])
+    times, level = sound_level(x + tone, RATE)
+    on = pen_sound(level)
+    for a, b in bursts:
+        assert on[(times > a + .05) & (times < b - .05)].all()
+    for a, b in ((1.1, 1.6), (1.9, 2.2), (3.1, 3.7)):
+        assert not on[(times > a + .05) & (times < b - .05)].any()
+
+
 def test_unfinished_header_still_reads(tmp_path):
     x = _desk(1., [])
     _wav(tmp_path/'a.wav', x, finished=False)

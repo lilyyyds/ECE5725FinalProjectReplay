@@ -87,3 +87,48 @@ def test_global_offset_finds_the_led_to_tip_shift():
     mask, t, xy = _write([STEM, BAR])
     offset, fraction = global_offset(xy - (-45, 25), mask)
     assert np.allclose(offset, (-45, 25), atol=3) and fraction > .8
+
+
+def _hover_then_write(hover_from):
+    """Line B is passed over at writing speed while the pen is still in the air,
+    then line A is written, then B. Returns mask, t, xy, heard, and region masks."""
+    a_line = np.array([(60, 80), (260, 80)], float)
+    b_line = np.array([(60, 160), (260, 160)], float)
+    mask = np.zeros((240, 320), np.uint8)
+    for line in (a_line, b_line):
+        cv2.polylines(mask, [np.int32(line)], False, 1, 2)
+
+    def move(p, q, speed):
+        n = max(2, int(np.linalg.norm(np.subtract(q, p)) / speed * 125.))
+        return np.linspace(p, q, n, endpoint=False)
+
+    parts = [(move((hover_from, 160), (60, 160), 150.), False),      # hovering over B
+             (move((60, 160), (60, 80), 900.), False),                # to A, fast
+             (move((60, 80), (260, 80), 150.), True),                 # write A
+             (move((260, 80), (60, 160), 900.), False),               # to B, fast
+             (move((60, 160), (260, 160), 150.), True)]               # write B
+    xy = np.concatenate([p for p, _ in parts])
+    heard = np.concatenate([np.full(len(p), h) for p, h in parts])
+    t = np.arange(len(xy)) / 125.
+    a = np.zeros(mask.shape, bool)
+    a[74:87, 80:240] = True
+    b = np.zeros(mask.shape, bool)
+    b[154:167, 80:240] = True
+    return mask > 0, t, xy, heard, a & (mask > 0), b & (mask > 0)
+
+
+def test_a_short_pass_over_later_ink_does_not_time_it():
+    # Bringing the pen in grazes part of B; B is written later as one long run.
+    mask, t, xy, _, a, b = _hover_then_write(160)
+    times, info, _ = trace(t, _measured(t, xy, 3), mask)
+    assert np.median(times[b & np.isfinite(times)]) > np.median(times[a & np.isfinite(times)]), info
+    assert np.nanmin(np.where(b, times, np.nan)) > np.nanmedian(np.where(a, times, np.nan)), info
+
+
+def test_a_silent_pass_over_later_ink_does_not_time_it():
+    # The pass covers all of B, as long as writing it, so only the microphone
+    # can tell them apart: the pen was not heard during the pass.
+    mask, t, xy, heard, a, b = _hover_then_write(260)
+    sound = np.where(heard, .85, np.nan)            # short silences carry no contact evidence
+    times, info, _ = trace(t, _measured(t, xy, 4), mask, sound=sound)
+    assert np.nanmin(np.where(b, times, np.nan)) > np.nanmedian(np.where(a, times, np.nan)), info

@@ -208,6 +208,76 @@ def decode(t, tip, coords, idx, dist, lower=None, upper=None, contact=None, para
     return np.where(state == s, -1, state)
 
 
+SIMILAR = 1.2    # runs within 20% of each other count as equally good
+SILENT_RUN = .1  # with the microphone, runs heard less than this are only a fallback
+
+
+def visit_times(t, state, adjacent, radius, sound=None):
+    """Time each centreline pixel was written, from the matched path.
+
+    A pixel may be passed more than once: retracing inside a letter (up the
+    stem of an n), but also bringing the pen to the next word or line, which
+    can graze ink that is written only later (take 24: the tops of "my" when
+    moving from line 1 to line 2, the h of "Yeah" while landing). Writing is
+    a long continuous run along the ink; such passes are short. So each pixel
+    takes its time from the run that covers the most ink (counted twice when
+    the pen was heard throughout), and the first time within that run.
+
+    Returns (times, fallback). With the microphone, runs in which the pen was
+    never heard go to `fallback` only: such ink is first timed from the
+    heard ink it connects to, and takes the silent run's time only when it
+    connects to none (a light, quick e).
+    """
+    n = len(adjacent)
+    heard = np.zeros(len(t), bool) if sound is None else np.nan_to_num(sound) >= .5
+    split = sound is not None and heard.any()
+    best = {False: (np.full(n, -1.), np.full(n, np.inf)), True: (np.full(n, -1.), np.full(n, np.inf))}
+    k = 0
+    while k < len(t):
+        if state[k] < 0:
+            k += 1
+            continue
+        end = k
+        while end + 1 < len(t) and state[end + 1] >= 0:
+            end += 1
+        times = {state[k]: t[k]}
+        for j in range(k + 1, end + 1):
+            path = _path(adjacent, state[j - 1], state[j], radius)
+            for i, p in enumerate(path):
+                stamp = t[j - 1] + (t[j] - t[j - 1]) * i / max(1, len(path) - 1)
+                if stamp < times.get(p, np.inf):
+                    times[p] = stamp
+        share = heard[k:end + 1].mean()
+        best_score, best_time = best[split and share < SILENT_RUN]
+        score = len(times) * (1. + share)
+        for p, stamp in times.items():
+            if score > best_score[p] * SIMILAR:            # clearly the better run
+                best_score[p], best_time[p] = score, stamp
+            elif score * SIMILAR >= best_score[p]:          # about as good: the earlier one
+                best_score[p] = max(score, best_score[p])
+                best_time[p] = min(stamp, best_time[p])
+        k = end + 1
+    return best[False][1], best[True][1]
+
+
+def spread(first, adjacent, steps):
+    """Centreline the path never reached keeps the time of its nearest reached
+    neighbour along the line (in place)."""
+    for _ in range(steps):
+        missing = np.flatnonzero(~np.isfinite(first))
+        if not len(missing):
+            break
+        changed = False
+        for i in missing:
+            near = [first[j] for j, _ in adjacent[i] if np.isfinite(first[j])]
+            if near:
+                first[i] = min(near) + 1e-3
+                changed = True
+        if not changed:
+            break
+    return first
+
+
 def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PARAMS, sound=None):
     """Reveal time per ink pixel from a matched pen path. Returns (times, info).
 
@@ -249,32 +319,13 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
         up = np.where(k >= 0, upper[np.maximum(k, 0)], np.nan)
     idx, dist, adjacent = neighbours(coords, params['radius_px'] * scale)
     state = decode(t, fixed, coords, idx, dist, lo, up, contact, params, scale)
-    first = np.full(len(coords), np.inf)
-    for k in range(len(t)):
-        a = state[k]
-        if a < 0:
-            continue
-        b = state[k - 1] if k else -1
-        if b < 0:
-            first[a] = min(first[a], t[k])
-            continue
-        path = _path(adjacent, b, a, params['radius_px'] * scale)
-        for j, p in enumerate(path):
-            first[p] = min(first[p], t[k - 1] + (t[k] - t[k - 1]) * j / max(1, len(path) - 1))
-    visited = np.isfinite(first)
-    # Centreline the path never reached keeps the time of its nearest reached neighbour along the line.
-    for _ in range(int(2 * params['radius_px'] * scale)):
-        missing = np.flatnonzero(~np.isfinite(first))
-        if not len(missing):
-            break
-        changed = False
-        for i in missing:
-            near = [first[j] for j, _ in adjacent[i] if np.isfinite(first[j])]
-            if near:
-                first[i] = min(near) + 1e-3
-                changed = True
-        if not changed:
-            break
+    first, fallback = visit_times(t, state, adjacent, params['radius_px'] * scale, sound)
+    visited = np.isfinite(first) | np.isfinite(fallback)
+    steps = int(2 * params['radius_px'] * scale)
+    spread(first, adjacent, steps)
+    alone = ~np.isfinite(first) & np.isfinite(fallback)
+    first[alone] = fallback[alone]
+    spread(first, adjacent, steps)
     timed = np.isfinite(first)
     canvas = np.ones(mask.shape, np.uint8)
     cx, cy = coords[timed, 0].astype(int), coords[timed, 1].astype(int)

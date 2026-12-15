@@ -56,7 +56,14 @@ def read_wav(path):
 
 
 def sound_level(samples, rate):
-    """Pen-band level in dB over the room noise of this take, every 10 ms."""
+    """Pen-band level in dB over the room noise of this take, every 10 ms.
+
+    Each frequency is compared with its own quiet level, and the frame takes
+    the median over the band: the pen is broadband and lifts most of it, while
+    electrical interference on the Pi (a line near 3 kHz that comes and goes,
+    take 24) lifts only a few frequencies and would otherwise fill the gaps
+    between strokes.
+    """
     n, hop = int(round(FRAME_S * rate)), int(round(HOP_S * rate))
     if len(samples) < n + hop:
         raise ValueError('Audio too short')
@@ -66,8 +73,8 @@ def sound_level(samples, rate):
     band = (f >= BAND_HZ[0]) & (f < min(BAND_HZ[1], .45 * rate))
     # The quiet fifth of the take is the room: hum, fans, the microphone itself.
     # (Not the median: the pen may be heard for more than half of a take.)
-    noise = np.percentile(power[:, band], 20, axis=0).sum()
-    level = 10 * np.log10(power[:, band].sum(axis=1) / max(noise, 1e-20) + 1e-12)
+    floor = np.maximum(np.percentile(power[:, band], 20, axis=0), 1e-20)
+    level = np.median(10 * np.log10(power[:, band] / floor + 1e-12), axis=1)
     t = (np.arange(len(level)) * hop + n / 2) / rate
     return t, level
 

@@ -277,7 +277,24 @@ writing (even when it moves fast, as in quick cursive), and silence counts
 as pen up only where it is too long for writing (over 0.9 s) or before the
 pen is first heard and after it is last heard - bringing the pen in and
 taking it away, which otherwise can be mistaken for writing. Shorter
-silences say nothing. Speech falls into the same band (s, sh): do not talk
+silences say nothing.
+
+The loudness is the median over the band's frequencies of each frequency's
+rise above its own quiet level, not the band's total energy. On the Pi
+(take 24) the microphone also picked up a narrow line near 3 kHz that
+switched on and off between strokes; by total energy it made 77% of the
+take "sound", including the move from one line to the next across "my".
+Paper scratch raises the whole band, a line raises one frequency, so the
+median ignores it (44% sounding, the move silent at 1-5 dB, writing 34-57 dB).
+
+Each ink pixel is timed from the pen path that wrote it, not simply the
+first pass over it: the path is cut into runs on the ink, a pixel takes its
+time from the run that covers the most ink (runs where the pen was heard
+count double; runs within 20% count as equal and the earlier wins), and
+runs in which the pen was never heard are used only for ink no heard run
+reaches. Moving the pen to the next word or line can pass over ink written
+later (the tops of "my", the h of "Yeah" in take 24); such passes are short
+and silent. Speech falls into the same band (s, sh): do not talk
 while recording. `quality.json` reports the audio under `audio`, and the
 Traced line in the mode list shows `+ mic` when the pen was heard.
 
