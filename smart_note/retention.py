@@ -11,9 +11,12 @@ def discard_video(folder):
 
 def review_video(folder, args, controls, message='Replay closed'):
     import pygame as pg
+    from .session import video_status
     video = Path(folder)/'video.avi'
     if not video.is_file():
         return
+    # The background video pass still reads it: no delete until it is done.
+    in_use = (video_status(Path(folder)/'results') or {}).get('state') == 'running'
     pg.init()
     try:
         screen = pg.display.set_mode(tuple(args.size), pg.FULLSCREEN if args.fullscreen else 0)
@@ -24,15 +27,16 @@ def review_video(folder, args, controls, message='Replay closed'):
         confirm = False
         while True:
             screen.fill((18,29,42))
-            lines = [message, f'Raw video   {size:.1f} MB', 'Photo and results stay saved']
+            lines = [message, f'Raw video   {size:.1f} MB',
+                     'Observed still processing it' if in_use else 'Photo and results stay saved']
             if confirm:
                 lines[0] = 'Permanently delete video?'
             for i,line in enumerate(lines):
                 text = font.render(line,True,'white')
                 screen.blit(text,text.get_rect(center=(width//2,28+i*32)))
-            labels = ['Keep (17)', 'Confirm (22)' if confirm else 'Delete (22)']
+            labels = ['Keep (17)', 'In use' if in_use else 'Confirm (22)' if confirm else 'Delete (22)']
             rects = [pg.Rect(i*width//2+6,height-78,width//2-12,60) for i in range(2)]
-            for rect,label,color in zip(rects,labels,[(0,104,84),(156,48,43)]):
+            for rect,label,color in zip(rects,labels,[(0,104,84),(44,49,55) if in_use else (156,48,43)]):
                 pg.draw.rect(screen,color,rect,border_radius=7)
                 text = font.render(label,True,'white')
                 screen.blit(text,text.get_rect(center=rect.center))
@@ -50,6 +54,9 @@ def review_video(folder, args, controls, message='Replay closed'):
                     choice = next((i for i,r in enumerate(rects) if r.collidepoint(event.pos)),None)
                 if choice == 0:
                     return
+                if choice == 1 and in_use:
+                    in_use = (video_status(Path(folder)/'results') or {}).get('state') == 'running'
+                    break
                 if choice == 1:
                     if confirm:
                         discard_video(folder)

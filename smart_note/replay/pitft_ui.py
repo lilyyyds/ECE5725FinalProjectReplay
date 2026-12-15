@@ -32,8 +32,22 @@ MENU_SHORT = dict(traced='Traced', observed='Observed', fused='Fused', photo='Ph
                   image='Image', video='Video', estimated='Estimated')
 
 
-def menu_text(name, report):
+def video_note(video, now=None):
+    """Menu detail for Observed while the background video pass is not done."""
+    import time
+    if not video or video.get('state') == 'done':
+        return None
+    if video.get('state') == 'running':
+        seconds = int((now or time.time()) - video.get('started', now or time.time()))
+        return f'processing video {seconds // 60}:{seconds % 60:02d}'
+    return 'video processing failed'
+
+
+def menu_text(name, report, video=None):
     """One line per mode in the selection list: what it shows and which sensors it uses."""
+    note = video_note(video) if name == 'observed' else None
+    if note:
+        return f'{MENU_SHORT[name]}  -  {note}'
     method = report.get('fusion', {}).get('method')
     imu = report.get('observed', {}).get('imu_used')
     traced = report.get('traced', {})
@@ -89,14 +103,22 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
     engine = load_engine(folder, duration, imu=imu) if folder else None
     status = 'Ready' if engine else 'Record or load a photo with the CLI'
     text_root = comparison or (transcript_root(folder) if folder else None)
+    video = None
     if comparison:
-        replays = [name for name in REPLAY_MODES if (comparison/name/'strokes.json').exists() and
-                   (name == 'image' or (comparison/name/'video_timing.npz').exists())]
+        from ..session import video_status
+        video = video_status(comparison)
+
+        def mode_list():
+            replays = [name for name in REPLAY_MODES if (comparison/name/'strokes.json').exists() and
+                       (name == 'image' or (comparison/name/'video_timing.npz').exists())]
+            # Menu order: measured and IMU replays first, then the page, then comparisons.
+            main = [m for m in replays if m in ('traced','observed','fused')]
+            if video_note(video) and 'observed' not in main:
+                main.insert(1 if 'traced' in main else 0, 'observed')   # shown as processing
+            return replays, main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
         report = json.loads((comparison/'quality.json').read_text())
         transcript = read_text(text_root, report)
-        # Menu order: measured and IMU replays first, then the page, then comparisons.
-        main = [m for m in replays if m in ('traced','observed','fused')]
-        modes = main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
+        replays, modes = mode_list()
         fallback = replays[0] if replays else 'photo'
         fps = report['camera']['actual_hz']
         hz = report.get('imu', {}).get('actual_hz')
@@ -139,9 +161,35 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
         status = mode_label(modes[selected])
     menu_open, highlight = False, 0
 
+    def waiting(name):
+        return comparison and name == 'observed' and name not in replays and video_note(video)
+
+    def refresh():
+        """The video pass finished: read the new report and timings."""
+        nonlocal report, replays, modes, selected, highlight, status
+        current = modes[selected]
+        report = json.loads((comparison/'quality.json').read_text())
+        replays, modes = mode_list()
+        selected = modes.index(current) if current in modes else 0
+        highlight = min(highlight, len(modes) - 1)
+        for name in list(engines):
+            if name != current:
+                del engines[name]          # the next choice or Replay loads the new timing
+        stale.add(current)
+        status = ('Video done - Observed ready' if 'observed' in replays
+                  else 'Video processing failed')
+
+    stale = set()
+
     def choose(index):
         """Switch mode, keeping the same share of the replay so modes compare at one moment."""
         nonlocal selected, engine, status
+        if waiting(modes[index]):
+            status = 'Observed: ' + video_note(video)
+            return
+        if modes[index] in stale:
+            engines.pop(modes[index], None)
+            stale.discard(modes[index])
         selected = index
         if modes[selected] in ('photo','ocr'):
             engine.playing = False
@@ -186,9 +234,16 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             reader.close()
 
     running = True
+    checked = 0.
     try:
         while running:
             elapsed = clock.tick(30) / 1000.
+            checked += elapsed
+            if comparison and video and video.get('state') == 'running' and checked >= 1.:
+                checked = 0.
+                video = video_status(comparison)
+                if not video or video.get('state') != 'running':
+                    refresh()
             try:
                 kind, result, error = queue.get_nowait()
                 busy = None
@@ -304,6 +359,8 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 if engine.position >= engine.duration: start_comparison(engine) if comparison else engine.restart()
                 else: engine.playing = not engine.playing
             elif action == 4 and engine:
+                if comparison and modes[selected] in stale:
+                    choose(selected)       # replay with the timing the video pass just wrote
                 start_comparison(engine) if comparison else engine.restart()
             elif action == 5 and engine:
                 engine.speed = speeds[(speeds.index(engine.speed) + 1) % len(speeds)]
@@ -356,6 +413,8 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 for i, rect in enumerate(menu_rects(len(modes), width, controls_y)):
                     if i == highlight:
                         fill = (76, 185, 160)
+                    elif waiting(modes[i]):
+                        fill = (26, 30, 36)
                     elif i == selected:
                         fill = (47, 91, 112)
                     else:
@@ -363,7 +422,7 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                     pygame.draw.rect(screen, fill, rect, border_radius=6)
                     if i == highlight:
                         pygame.draw.rect(screen, (255, 255, 255), rect, 2, border_radius=6)
-                    name, _, detail = menu_text(modes[i], report).partition('  -  ')
+                    name, _, detail = menu_text(modes[i], report, video).partition('  -  ')
                     lines = [(title, name), (font, detail)] if rect.height >= 34 else [(font, name)]
                     y = rect.centery - sum(f.get_linesize() for f, _ in lines) // 2
                     for face, line in lines:

@@ -175,15 +175,20 @@ def parser():
     for command in (studio,process):
         command.add_argument('--ocr', choices=('auto','on','off'),default='auto',
                              help='Read a handwritten line using RapidOCR when installed')
-        # Studio builds Observed by default: its video brackets keep Traced honest
-        # where the LED is hidden. --no-observed saves a few minutes per take on a Pi.
+        # Studio builds Observed by default, in the background once the replay is
+        # on screen: its video brackets keep Traced honest where the LED is hidden.
         command.add_argument('--observed', action=argparse.BooleanOptionalAction, default=command is studio,
-                             help='Build the Observed mode from the video (slow on a Pi; Studio default on)')
+                             help='Build the Observed mode from the video (minutes on a Pi). Studio: on by '
+                                  'default, in the background after the replay appears')
     led_mode = process.add_mutually_exclusive_group()
     led_mode.add_argument('--no-led',action='store_true',help='Ignore the LED log for an IMU-only comparison')
     led_mode.add_argument('--retrack-led',action='store_true',help='Detect the LED again from saved video')
     process.add_argument('session', type=Path)
     process.add_argument('--out', type=Path, required=True)
+    video_pass = commands.add_parser('process-video',
+        help='Add Observed (and Traced with video) to a processed take; Studio runs this in the background')
+    video_pass.add_argument('session', type=Path)
+    video_pass.add_argument('--out', type=Path, help='Processed results folder (default: SESSION/results)')
     observed_cmd = commands.add_parser('observed-replay',
         help='Add the Observed mode (registered video ink timing + LED) to a processed session')
     observed_cmd.add_argument('session', type=Path)
@@ -210,6 +215,13 @@ def main(argv=None):
             from .session import process
             print(json.dumps(process(args.session, args.out, ocr=args.ocr, retrack=args.retrack_led, use_led=not args.no_led,
                                      observed=args.observed), indent=2))
+        elif args.command == 'process-video':
+            import os
+            os.nice(10)              # the replay screen and any new recording come first
+            cv2.setNumThreads(1)
+            from .session import add_observed
+            report = add_observed(args.session, args.out or args.session/'results')
+            print(json.dumps({k: report.get(k) for k in ('observed', 'traced', 'preferred_mode')}, indent=2))
         elif args.command == 'observed-replay':
             from .replay.observed import observed_timing
             results = args.results or args.session/'results'

@@ -45,6 +45,8 @@ def studio(args):
     try:
         if results is not None:
             # Replay a finished take. New continues into an ordinary recording.
+            if getattr(args,'observed',False):
+                start_video_job(results.parent if results.name == 'results' else results, results)
             action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen,
                                   comparison=results, controls=controls)
             if action != 'new':
@@ -52,6 +54,39 @@ def studio(args):
         return _run(args,controls)
     finally:
         controls.close()
+
+
+def start_video_job(folder, results):
+    """Observed, and Traced with the video, in a background process at low
+    priority, so the replay is on screen at once. The mode list shows
+    'processing' until it is done. Returns the process, or None."""
+    import os
+    import subprocess
+    import sys
+    import time
+    from .session import video_status, mark_video, VIDEO_INPUTS
+    folder, results = Path(folder), Path(results)
+    if not (results/VIDEO_INPUTS).is_file() or not (folder/'video.avi').is_file():
+        return None
+    status = video_status(results)
+    if status and status['state'] in ('running', 'done'):
+        return None
+    mark_video(results, state='running', started=time.time())   # the menu shows it at once
+    env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    log = (results/'observed.log').open('w')
+    try:
+        job = subprocess.Popen([sys.executable, '-m', 'smart_note', 'process-video', str(folder),
+                                '--out', str(results)], stdout=log, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, env=env, cwd=Path(__file__).resolve().parent.parent)
+    except OSError as exc:
+        mark_video(results, state='error', started=time.time(), error=str(exc))
+        return None
+    finally:
+        log.close()
+    status = video_status(results) or {}
+    if status.get('state') == 'running' and not status.get('pid'):
+        mark_video(results, **dict(status, pid=job.pid))
+    return job
 
 
 def _record(args, controls, folder, cal_state, hint='Write now'):
@@ -102,8 +137,9 @@ def _run(args, controls, cal_state=None):
             font = pygame.font.Font(None, 20)
             clock = pygame.time.Clock()
             with ThreadPoolExecutor(max_workers=1) as pool:
-                job = pool.submit(process, folder, results, ocr=getattr(args,'ocr','auto'),
-                                   observed=getattr(args,'observed',False))
+                # The video pass (Observed) takes minutes on a Pi: it runs after the
+                # replay is on screen, see start_video_job.
+                job = pool.submit(process, folder, results, ocr=getattr(args,'ocr','auto'), observed=False)
                 while not job.done():
                     # Discard capture-stage input so old presses cannot switch replay modes.
                     for event in controls.events(screen.get_size()):
@@ -127,6 +163,8 @@ def _run(args, controls, cal_state=None):
         if report is None or cancelled:
             review_video(folder,args,controls,failure if report is None else 'Processing stopped')
             return
+        if getattr(args,'observed',False):
+            start_video_job(folder, results)
         action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls)
         review_video(folder,args,controls)
         if action != 'new':

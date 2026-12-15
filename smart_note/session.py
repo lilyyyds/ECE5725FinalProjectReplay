@@ -344,8 +344,84 @@ def process(folder, output, ocr='auto', retrack=False, use_led=True, observed=Fa
         seen = observe(folder, output, report, use_led)
     sound = hear(folder, report)
     if led is not None and use_led:
+        # Kept for the video pass (add_observed), which runs Traced again with brackets.
+        np.savez_compressed(output/VIDEO_INPUTS, led=led, ink=ink, offset=offset)
         traced(folder, output, report, led, ink, offset, seen, sound)
     save_report(output/'quality.json',report)
+    return report
+
+
+VIDEO_STATUS = 'observed_status.json'
+VIDEO_INPUTS = 'traced_inputs.npz'
+
+
+def mark_video(output, **status):
+    save_report(Path(output)/VIDEO_STATUS, status)
+
+
+def _alive(pid):
+    import os
+    try:
+        done, _ = os.waitpid(pid, os.WNOHANG)    # our own child: reap it if it ended
+        return done == 0
+    except ChildProcessError:
+        pass
+    except OSError:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def video_status(output):
+    """State of the background video pass: None, or a dict whose state is
+    running, done, error or stopped (the process went away without finishing)."""
+    import time
+    try:
+        status = json.loads((Path(output)/VIDEO_STATUS).read_text())
+    except (OSError, ValueError):
+        return None
+    if status.get('state') == 'running':
+        pid = status.get('pid')
+        lost = (not _alive(pid)) if pid else time.time() - status.get('started', 0) > 60
+        if lost:
+            status['state'] = 'stopped'
+    return status
+
+
+def add_observed(folder, output):
+    """Second pass, run in the background while the replay is already on screen:
+    Observed from the video, then Traced again with the video brackets. Slow on
+    a Pi (minutes). Progress goes to observed_status.json; quality.json is
+    replaced only at the end."""
+    import os
+    import time
+    folder, output = Path(folder), Path(output)
+    started = time.time()
+    mark_video(output, state='running', started=started, pid=os.getpid())
+    try:
+        report = json.loads((output/'quality.json').read_text())
+        inputs = np.load(output/VIDEO_INPUTS)
+        before, preferred = report.get('traced'), report.get('preferred_mode')
+        seen = observe(folder, output, report, True)
+        sound = hear(folder, report)
+        traced(folder, output, report, inputs['led'], inputs['ink'], float(inputs['offset']), seen, sound)
+        if 'error' in report['traced'] and before and 'error' not in before:
+            # Keep the replay already on screen rather than lose Traced.
+            report['traced'] = dict(before, video_error=report['traced']['error'])
+            if preferred == 'traced':
+                report['preferred_mode'] = 'traced'
+        save_report(output/'quality.json', report)
+    except Exception as exc:
+        mark_video(output, state='error', started=started, error=f'{type(exc).__name__}: {exc}')
+        raise
+    observed = report.get('observed', {})
+    mark_video(output, state='error' if 'error' in observed else 'done', started=started,
+               seconds=time.time() - started, error=observed.get('error'))
     return report
 
 
@@ -414,15 +490,21 @@ def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
         report['traced'] = dict(error='No ink could be timed')
         return
     times[late] = np.nanmax(np.where(np.isfinite(times), times, np.nan))
-    out = output/'traced'
-    if out.exists():
-        shutil.rmtree(out)
-    shutil.copytree(output/'image', out)
+    # Built aside and swapped in: the replay screen may be showing the old one.
+    out, new, old = output/'traced', output/'traced.new', output/'traced.old'
+    for stale in (new, old):
+        if stale.exists():
+            shutil.rmtree(stale)
+    shutil.copytree(output/'image', new)
     playback, duration = compress_pauses(times, ink)
     info['playback_s'] = duration
-    np.savez_compressed(out/'video_timing.npz', reveal_times=playback, duration=duration,
+    np.savez_compressed(new/'video_timing.npz', reveal_times=playback, duration=duration,
                         measured_times=np.where(ink, times, np.inf))
-    save_report(out/'video_timing.json', info)
+    save_report(new/'video_timing.json', info)
+    if out.exists():
+        out.rename(old)
+    new.rename(out)
+    shutil.rmtree(old, ignore_errors=True)
     report['traced'] = info
     if info['reached_fraction'] >= .3:
         report['preferred_mode'] = 'traced'

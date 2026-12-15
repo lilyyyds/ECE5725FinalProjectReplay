@@ -243,8 +243,18 @@ decoded with Viterbi):
 Checked on takes 017, 019-022 against the video: word order, letters written
 left to right, cursive joins drawn as one stroke, and a word inserted at the
 start of a line at the end (022, "suppose") replays last. Small leftovers
-remain where the LED was hidden. Studio builds Observed by default
-(`--no-observed` skips it); Traced adds about 5-20 s per take on a Mac.
+remain where the LED was hidden.
+
+Studio shows the replay as soon as Traced is ready (without the video),
+then builds Observed in a background process at low priority. Until it is
+done, the mode list shows `Observed - processing video m:ss` and that entry
+cannot be chosen; when it finishes, Observed appears and Traced is redone
+with the video brackets (the next Replay or choice of Traced plays the new
+timing). While it runs, the raw video cannot be deleted. On a Mac take 021
+took 11 s to the replay and 29 s more for the video pass; expect a few
+times longer on a Pi. `--no-observed` skips the video pass; it can be run
+by hand with `python -m smart_note process-video SESSION`, and opening a
+take with `studio --open` restarts a video pass that did not finish.
 
 ### Microphone (pen on paper)
 
