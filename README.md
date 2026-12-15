@@ -68,8 +68,13 @@ recording. List processed recordings with `ls data/*/results/quality.json`.
 Existing letters can stay on the page. Keep hands and pen out of view at
 Start until Write now, and again before pressing Finish. Keep the camera,
 lighting and paper fixed. Studio saves the median of five starting frames
-as `page_before.png` and three frames starting at Finish as `page_after.png`.
-The final color photo remains available in Photo mode.
+as `page_before.png`. After Finish it waits (label `Hold still...`) until six
+frames in a row show the camera still, at most 45 frames, and saves their
+median as `page_after.png`. Pressing Finish shakes the camera for a few
+frames, and a focused 1-2 px stroke breaks into dashes if shaken frames are
+combined, so each burst is aligned to its last frame and blurred frames are
+dropped before the median. The final color photo remains available in Photo
+mode.
 
 At startup, look for `Studio | Registered ink v3` in the terminal.
 Studio matches patches of old writing to align the starting page with the

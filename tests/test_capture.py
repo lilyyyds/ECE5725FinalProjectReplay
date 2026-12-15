@@ -86,3 +86,46 @@ def test_record_accepts_shared_ground_truth_origin(tmp_path):
     assert ready == [True]
     assert meta['monotonic_origin_ns'] == 999000000
     assert (tmp_path / 'paired' / 'imu.csv').read_text().splitlines()[1].startswith('1000000,')
+
+
+def _thin_line_page(dx=0., dy=0., blur=0):
+    import cv2
+    import numpy as np
+    rng = np.random.default_rng(int(abs(dx * 10 + dy * 100)) + blur)
+    page = np.full((480, 640), 140., np.float32) + rng.normal(0, 1.5, (480, 640))
+    for i in range(12):                                  # paper texture to lock onto
+        cv2.circle(page, (40 + 50 * i, 400 - 20 * (i % 5)), 3, 110, -1)
+    cv2.polylines(page, [np.int32([[100, 200], [200, 150], [300, 210], [420, 160]])], False, 40, 1)
+    page = cv2.warpAffine(page, np.float32([[1, 0, dx], [0, 1, dy]]), (640, 480),
+                          borderMode=cv2.BORDER_REPLICATE)
+    if blur:
+        page = cv2.blur(page, (1, blur))
+    return np.clip(page, 0, 255).astype(np.uint8)
+
+
+def test_aligned_median_keeps_thin_strokes_through_camera_shake():
+    import numpy as np
+    from smart_note.capture.record_video import aligned_median
+    shaky = [_thin_line_page(1.3, .4), _thin_line_page(.9, 9.4, blur=7), _thin_line_page()]
+    plain = np.median(shaky, axis=0)
+    fixed = aligned_median(shaky)
+    ink = _thin_line_page() < 90
+    assert (fixed[ink] < 90).mean() > .9
+    assert (plain[ink] < 90).mean() < .6
+
+
+def test_page_after_waits_until_the_camera_is_still():
+    from smart_note.capture.record_video import SteadyBurst
+    burst = SteadyBurst(need=5, max_frames=45)
+    for shift in [(1.3, .4), (.9, 9.4), (-2, 3)]:       # the tap shakes the camera
+        assert not burst.add(_thin_line_page(*shift))
+    for _ in range(5):
+        burst.add(_thin_line_page())
+    assert not burst.done                               # 4 still steps so far
+    burst.add(_thin_line_page())
+    assert burst.done and burst.steady
+    assert (burst.image()[_thin_line_page() < 90] < 90).mean() > .9
+    never = SteadyBurst(need=5, max_frames=6)
+    for i in range(6):
+        never.add(_thin_line_page(3 * (i % 2), 0))
+    assert never.done and not never.steady

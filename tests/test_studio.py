@@ -80,7 +80,7 @@ def test_guided_capture_to_comparison(tmp_path, monkeypatch):
                 cv2.line(frame, (20,15), (20,60), (20,20,20), 4)
             if self.index == 11:
                 pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN,button=1,pos=(80,220)))
-            if self.index > 13:
+            if self.index > 20:
                 raise RuntimeError('Finish button did not stop capture')
             return frame
 
@@ -99,7 +99,8 @@ def test_guided_capture_to_comparison(tmp_path, monkeypatch):
     monkeypatch.setattr(record_imu, 'ISM330Reader', missing_sensor)
     assert main(['studio','--with-imu','--out',str(tmp_path/'session')]) == 0
     metadata = json.loads((tmp_path/'session'/'metadata.json').read_text())
-    assert metadata['frames'] == 12 and metadata['imu_status'] == 'error'
+    # Finish lands on recorded frame 10, then six still frames for page_after.
+    assert metadata['frames'] == 16 and metadata['imu_status'] == 'error'
     folder = tmp_path/'session'
     before = cv2.imread(str(folder/metadata['page_before']),0)
     after = cv2.imread(str(folder/metadata['page_after']),0)

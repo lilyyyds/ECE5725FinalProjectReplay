@@ -59,8 +59,8 @@ class VideoSession:
             self.stream.flush()
 
     def save_reference(self, name, frames):
-        """Save the median of a short burst without overlays or MJPEG artifacts."""
-        image = np.median(frames,axis=0).astype(np.uint8)
+        """Save the aligned median of a short burst without overlays or MJPEG artifacts."""
+        image = frames.image() if isinstance(frames, SteadyBurst) else aligned_median(frames)
         path = self.folder / (name+'.png')
         if not cv2.imwrite(str(path),image):
             raise OSError(f'Could not save {path}')
@@ -92,6 +92,75 @@ class VideoSession:
 
 AF_MANUAL, AF_AUTO, AF_CONTINUOUS = 0, 1, 2   # libcamera AfMode values
 MANUAL = 1                                     # libcamera ExposureTimeMode / AnalogueGainMode
+
+
+def _frame_shift(reference, image):
+    """Translation (dx, dy) in px that moves `image` onto `reference`, and its confidence."""
+    blur = lambda g: cv2.GaussianBlur(np.float32(g), (0, 0), 1)
+    (dx, dy), response = cv2.phaseCorrelate(blur(reference), blur(image))
+    return np.array([dx, dy]), response
+
+
+def aligned_median(frames):
+    """Median of a burst after undoing small camera shake.
+
+    A 1-2 px wide stroke survives a plain median only if every frame lines
+    up; a tap on the screen moves the camera by a pixel or more, which turns
+    thin lines into dashes. Frames that are blurred or cannot be matched are
+    dropped.
+    """
+    frames = [np.asarray(f) for f in frames]
+    reference = frames[-1]
+    sharp = [cv2.Laplacian(np.float32(f), cv2.CV_32F).var() for f in frames]
+    limit = 12 * reference.shape[1] / 640.
+    kept = []
+    for frame, sharpness in zip(frames, sharp):
+        if frame is not reference and sharpness < .8 * max(sharp):
+            continue
+        shift, response = _frame_shift(reference, frame)
+        if frame is not reference and (response < .3 or np.hypot(*shift) > limit):
+            continue
+        kept.append(cv2.warpAffine(frame, np.float32([[1, 0, -shift[0]], [0, 1, -shift[1]]]),
+                                   frame.shape[1::-1], flags=cv2.INTER_LINEAR,
+                                   borderMode=cv2.BORDER_REPLICATE))
+    return np.median(kept, axis=0).round().astype(np.uint8)
+
+
+class SteadyBurst:
+    """Collect frames until the camera is still, for a sharp reference photo.
+
+    Tapping the screen or pressing a key on it shakes the camera for a few
+    frames. Collect until `need` consecutive frames each move less than
+    MAX_STEP_PX from the one before, or `max_frames` have passed.
+    """
+    MAX_STEP_PX = 1.
+
+    def __init__(self, need=5, max_frames=45, keep=12):
+        self.need, self.max_frames, self.keep = need, max_frames, keep
+        self.frames, self.count, self.run = [], 0, 0
+
+    def add(self, gray):
+        if self.frames:
+            small = lambda g: cv2.resize(g, (320, round(320 * g.shape[0] / g.shape[1])),
+                                         interpolation=cv2.INTER_AREA)
+            shift, response = _frame_shift(small(self.frames[-1]), small(gray))
+            step = 2 * np.hypot(*shift)                 # in 640 px wide units
+            self.run = self.run + 1 if step < self.MAX_STEP_PX and response > .3 else 0
+        self.frames = (self.frames + [gray])[-self.keep:]
+        self.count += 1
+        return self.done
+
+    @property
+    def steady(self):
+        return self.run >= self.need
+
+    @property
+    def done(self):
+        return self.steady or self.count >= self.max_frames
+
+    def image(self):
+        frames = self.frames[-(self.run + 1):] if self.steady else self.frames
+        return aligned_median(frames)
 
 
 class CameraStream:
@@ -611,7 +680,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
         pen_down, status = -1, 'Space: contact | P: photo | Esc: stop'
         clock = pygame.time.Clock()
         finish_at = None
-        before, after = [], []
+        before, after = [], None
         running = True
         while running:
             frame = camera.read()
@@ -651,11 +720,13 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                 if session.count < 8:
                     status = 'Wait for clean paper, then write'
                 else:
-                    # Last ink may have been hidden until the Finish frame.
-                    finish_at = session.count + 2
-            if guided and finish_at is not None:
-                after.append(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
-            if guided and running and finish_at == session.count:
+                    # Last ink may have been hidden until the Finish frame, and
+                    # the tap shakes the camera: wait until the view is still.
+                    finish_at = session.count
+                    after = SteadyBurst()
+            if guided and finish_at is not None and session.count > finish_at:
+                after.add(cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY))
+            if guided and running and after is not None and after.done:
                 session.save_reference('page_before',before)
                 session.save_reference('page_after',after)
                 session.save_photo(frame)
