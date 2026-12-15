@@ -29,7 +29,7 @@ def focus_view(engine, frame, paper=False):
 REPLAY_MODES = ('traced', 'observed', 'fused', 'image', 'video', 'estimated')
 # Short names for the mode button, which shows the current choice.
 MENU_SHORT = dict(traced='Traced', observed='Observed', fused='Fused', photo='Photo', ocr='Text',
-                  image='Image', video='Video', estimated='Estimated')
+                  image='Image', video='Video', estimated='Estimated', imu='IMU only')
 
 
 def video_note(video, now=None):
@@ -57,7 +57,8 @@ def menu_text(name, report, video=None):
                   observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
                   image='order guessed from photo', video='LED only, first method, no IMU or mic',
                   estimated='LED + IMU, line estimate',
-                  fused='LED + IMU, no mic' if method == 'led_gyro_tip' else 'IMU timing')[name]
+                  fused='LED + IMU, no mic' if method == 'led_gyro_tip' else 'IMU timing',
+                  imu='IMU alone, no camera: first attempt')[name]
     star = ' *' if report.get('preferred_mode') == name else ''
     return f'{MENU_SHORT[name]}{star}  -  {detail}'
 
@@ -80,6 +81,8 @@ def menu_rects(count, width, bottom, top=26, max_h=60):
 
 def start_comparison(engine):
     engine.restart()
+    if not hasattr(engine, 'mask'):    # IMU only: a path, not ink
+        return
     visible = engine.reveal_times[engine.mask]
     visible = visible[np.isfinite(visible)]
     if len(visible):
@@ -107,6 +110,14 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
     if comparison:
         from ..session import video_status
         video = video_status(comparison)
+        imu_path = None
+        if (comparison/'imu_filtered.csv').exists():
+            from .imu_path import ImuPath
+            try:
+                imu_path = ImuPath(comparison/'imu_filtered.csv',
+                                   json.loads((comparison/'quality.json').read_text()))
+            except (OSError, ValueError, KeyError) as exc:
+                print(f'IMU only not available: {exc}', flush=True)
 
         def mode_list():
             replays = [name for name in REPLAY_MODES if (comparison/name/'strokes.json').exists() and
@@ -115,7 +126,8 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             main = [m for m in replays if m in ('traced','observed','fused')]
             if video_note(video) and 'observed' not in main:
                 main.insert(1 if 'traced' in main else 0, 'observed')   # shown as processing
-            return replays, main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
+            return replays, (main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
+                             + (['imu'] if imu_path else []))
         report = json.loads((comparison/'quality.json').read_text())
         transcript = read_text(text_root, report)
         replays, modes = mode_list()
@@ -150,12 +162,17 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 return f'Video | Timed ink {coverage:.0%} | {fps:.1f} fps'
             if name=='ocr':
                 return 'OCR | Tap OCR to edit'
+            if name=='imu':
+                high = report.get('processing', {}).get('highpass_hz')
+                width, height = imu_path.extent
+                return (f'IMU only' + (f' | HP {high:g} Hz' if high else '')
+                        + f' | {width:.1f}x{height:.1f} cm')
             return name.title()+' | '+rates
         engines = {}
         def mode_engine(name):
             # Decoding PNG and timing files is slow on a Pi; load each mode once.
             if name not in engines:
-                engines[name] = load_engine(comparison/name)
+                engines[name] = imu_path if name == 'imu' else load_engine(comparison/name)
             return engines[name]
         engine = mode_engine(modes[selected])
         start_comparison(engine)
@@ -193,6 +210,8 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             stale.discard(modes[index])
         selected = index
         if modes[selected] in ('photo','ocr'):
+            if not hasattr(engine, 'image'):    # IMU only has no page photo
+                engine = mode_engine(replays[0] if replays else 'photo')
             engine.playing = False
         else:
             share = engine.position/engine.duration if engine.duration else 0.
@@ -381,7 +400,10 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 engine.advance(elapsed)
                 frame = engine.frame()
                 if comparison:
-                    frame = engine.image if modes[selected] == 'photo' else focus_view(engine, frame, paper=True)
+                    if modes[selected] == 'photo':
+                        frame = engine.image
+                    elif modes[selected] != 'imu':
+                        frame = focus_view(engine, frame, paper=True)
                 if comparison and modes[selected] != 'photo':
                     screen.fill((255,255,255), (0, 25, width, controls_y-29))
                 rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
