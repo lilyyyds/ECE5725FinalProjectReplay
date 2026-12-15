@@ -300,7 +300,7 @@ grazed 4 s early does not); other missed ink takes the time of its heard
 neighbours along the line. Ink no heard run came near is marked, and when the
 video has been processed Traced takes the video's time for it instead.
 The microphone is used only when it hears the pen along at least a
-quarter of the pen path. Clipped to the pen it heard 56-79% (takes 24, 29);
+quarter of the pen path. Clipped to the pen it heard 56-60% (takes 24, 29);
 lying farther away it heard only a few taps (1-10%, takes 25-28), and its
 silence then told Traced the pen never wrote, so nearly all ink appeared at
 once. The mode list shows `+ mic` only when it was used.
