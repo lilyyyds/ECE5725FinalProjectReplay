@@ -628,7 +628,8 @@ the page.
 
 It is there to compare, not to replay: on takes 23, 24, 28 and 29 no letter can
 be read with any of the filters. A lower cutoff keeps more drift (no high-pass:
-metres on take 24), a higher one removes real strokes, which are slow too. This
+1.2 m on take 29 and take 36, integrated from the first ink), a higher one
+removes real strokes, which are slow too. This
 is why the project uses the camera for position and the IMU for timing and
 motion between frames.
 
