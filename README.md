@@ -43,10 +43,14 @@ prints a warning and keeps recording.
    Start begins file recording. Skipping CAL estimates gyro bias during the hold.
 2. Write, remove your hand and pen, then tap Finish. Keep the camera and paper
    still until processing starts. Two additional frames confirm the last visible ink.
-   Wait for `Video done - Observed ready` before New. The video pass runs in the
-   background, and a take recorded during it is starved: takes 32 to 36 were, and
-   their camera fell to 12-20 fps (24 otherwise) and the IMU lost about 1 s of
-   samples (none on takes 29 to 31, recorded with the Pi idle).
+   The video pass (Observed) then runs in the background, and a take recorded
+   during it is starved: takes 32 to 36 were, and their camera fell to 12-20 fps
+   (24 otherwise) and the IMU lost about 1 s of samples (none on takes 29 to 31,
+   recorded with the Pi idle). So when you leave the replay while it still runs,
+   Studio asks first: Keep (17) lets it finish, and before New Studio waits for
+   it (`New now` starts anyway); Stop + delete (22) stops it and deletes
+   `results/observed/`, `observed.log` and `observed_status.json`. The replay
+   already shown and the raw video stay, so `process-video` can run it later.
 3. Playback starts automatically. Tap the mode button (it shows the current mode)
    to open a list and tap the mode you want. Observed (video + LED) and Fused
    (LED + IMU) come first, then Photo and Text, then the comparison modes Image,
@@ -281,7 +285,9 @@ then builds Observed in a background process at low priority. Until it is
 done, the mode list shows `Observed - processing video m:ss` and that entry
 cannot be chosen; when it finishes, Observed appears and Traced is redone
 with the video brackets (the next Replay or choice of Traced plays the new
-timing). While it runs, the raw video cannot be deleted. On a Mac take 021
+timing). While it runs, the raw video cannot be deleted; the screen after the
+replay can stop it (see step 2 of the Studio workflow). A stop that arrives
+while Traced is being rewritten at the end waits for that to finish. On a Mac take 021
 took 11 s to the replay and 29 s more for the video pass; expect a few
 times longer on a Pi. `--no-observed` skips the video pass; it can be run
 by hand with `python -m smart_note process-video SESSION`, and opening a

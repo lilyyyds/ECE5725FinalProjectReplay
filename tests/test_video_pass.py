@@ -146,3 +146,93 @@ def test_replay_screen_picks_up_observed_when_the_pass_finishes(tmp_path, monkey
     monkeypatch.setattr(pygame.event, 'get', events)
     pitft_ui.run(comparison=results)
     assert results/'observed' in loaded and not pygame.get_init()
+
+
+def _running_pass(folder, seconds=30.):
+    """A take whose video pass is running: a real process in its own session."""
+    folder.mkdir()
+    (folder/'video.avi').write_bytes(b'video')
+    results = _results(folder)
+    job = subprocess.Popen([sys.executable, '-c', f'import time; time.sleep({seconds})'], start_new_session=True)
+    mark_video(results, state='running', started=time.time(), pid=job.pid)
+    (results/'observed').mkdir()
+    (results/'observed'/'video_timing.npz').write_bytes(b'partial')
+    (results/'observed.log').write_text('working')
+    return results, job
+
+
+def test_stopping_the_video_pass_deletes_only_what_it_wrote(tmp_path):
+    from smart_note.session import stop_video, VIDEO_OUTPUTS
+    results, job = _running_pass(tmp_path/'take')
+    report = (results/'quality.json').read_text()
+    assert stop_video(results) is True
+    assert job.wait(5) is not None                                   # the process is gone
+    assert not any((results/name).exists() for name in VIDEO_OUTPUTS)
+    assert (results/'quality.json').read_text() == report            # the first replay stays
+    assert (results/VIDEO_INPUTS).exists() and (tmp_path/'take'/'video.avi').exists()   # can rerun later
+    mark_video(results, state='done')
+    (results/'observed').mkdir()
+    assert stop_video(results) is False and (results/'observed').exists()   # finished: kept
+
+
+def test_a_stop_waits_while_the_replay_is_rewritten(tmp_path):
+    script = (f'import sys, time; sys.path.insert(0, {str(os.getcwd())!r})\n'
+              'from smart_note.session import _deferred_stop\n'
+              f'open({str(tmp_path/"in")!r}, "w").close()\n'
+              'with _deferred_stop():\n'
+              '    time.sleep(.8)\n'
+              f'    open({str(tmp_path/"saved")!r}, "w").close()\n'
+              f'open({str(tmp_path/"after")!r}, "w").close()\n')
+    job = subprocess.Popen([sys.executable, '-c', script])
+    end = time.time() + 20
+    while not (tmp_path/'in').exists() and time.time() < end:
+        time.sleep(.02)
+    time.sleep(.2)
+    job.terminate()
+    job.wait(10)
+    assert (tmp_path/'saved').exists() and not (tmp_path/'after').exists()
+
+
+def _screen(monkeypatch, script):
+    """Run the end-of-take screen; script(calls) returns the next GPIO pin or None."""
+    from types import SimpleNamespace
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import pygame
+    calls = []
+
+    def events(size):
+        calls.append(1)
+        assert len(calls) < 1500, 'screen did not finish'
+        pin = script(len(calls))
+        return [] if pin is None else [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=pin)]
+    return SimpleNamespace(size=(320, 240), fullscreen=False), SimpleNamespace(events=events)
+
+
+def test_end_of_take_screen_can_stop_and_delete_the_video_pass(tmp_path, monkeypatch):
+    from smart_note.retention import review_video
+    results, job = _running_pass(tmp_path/'take')
+    args, controls = _screen(monkeypatch, lambda n: {1: 22, 2: 17}.get(n))   # Stop + delete, then Keep video
+    review_video(tmp_path/'take', args, controls, new=True)
+    assert job.wait(5) is not None and not (results/'observed').exists()
+    assert (tmp_path/'take'/'video.avi').exists()
+
+
+def test_keep_before_new_waits_for_the_video_pass(tmp_path, monkeypatch):
+    from smart_note.retention import review_video
+    results, job = _running_pass(tmp_path/'take', seconds=.8)
+    args, controls = _screen(monkeypatch, lambda n: 17 if n == 1 or job.poll() is not None else None)
+    started = time.time()
+    review_video(tmp_path/'take', args, controls, new=True)
+    assert job.poll() is not None and time.time() - started > .5             # waited for it
+    assert (results/'observed').exists()                                     # kept
+    results, job = _running_pass(tmp_path/'exit', seconds=30)
+    args, controls = _screen(monkeypatch, lambda n: 17)
+    review_video(tmp_path/'exit', args, controls)                            # Exit: keeps running
+    assert job.poll() is None
+    job.kill()
+    job.wait()
+    results, job = _running_pass(tmp_path/'open', seconds=30)
+    args, controls = _screen(monkeypatch, lambda n: 22)
+    review_video(tmp_path/'open', args, controls, new=True, video_only=True, results=results)
+    assert job.wait(5) is not None and not (results/'observed').exists()     # --open: only the pass

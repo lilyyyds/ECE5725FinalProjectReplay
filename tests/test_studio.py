@@ -90,8 +90,9 @@ def test_guided_capture_to_comparison(tmp_path, monkeypatch):
     monkeypatch.setattr(record_video,'CameraStream',Camera)
     from smart_note.replay import pitft_ui
     opened = []
-    decisions = []
-    monkeypatch.setattr('smart_note.studio.review_video', lambda path,*args: decisions.append(path))
+    decisions, news = [], []
+    monkeypatch.setattr('smart_note.studio.review_video',
+                        lambda path,*args,**kw: decisions.append(path) or news.append(kw.get('new')))
     monkeypatch.setattr(pitft_ui,'run',lambda *a,**kw:opened.append(kw))
     from smart_note.capture import record_imu
     def missing_sensor(address):
@@ -111,6 +112,7 @@ def test_guided_capture_to_comparison(tmp_path, monkeypatch):
     assert (tmp_path/'session'/'results'/'video'/'video_timing.npz').exists()
     assert (tmp_path/'session'/'quality.json').exists()
     assert len(opened) == 1 and decisions == [tmp_path/'session']
+    assert news == [False]                       # Exit: a video pass may go on in the background
 
 
 def test_display_switch_and_exit(tmp_path, monkeypatch):

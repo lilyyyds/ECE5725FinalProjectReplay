@@ -393,6 +393,62 @@ def video_status(output):
     return status
 
 
+class _deferred_stop:
+    """Hold SIGTERM while the replay on screen is rewritten; it lands after."""
+    def __enter__(self):
+        import signal
+        self.mask = (signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+                     if hasattr(signal, 'pthread_sigmask') else None)
+
+    def __exit__(self, *exc):
+        import signal
+        if self.mask is not None:
+            signal.pthread_sigmask(signal.SIG_SETMASK, self.mask)
+
+
+# Everything the background video pass writes. The first pass (quality.json,
+# traced/, VIDEO_INPUTS) and the raw video are not in it.
+VIDEO_OUTPUTS = ('observed', 'observed.log', VIDEO_STATUS)
+
+
+def stop_video(output, wait=30.):
+    """Stop the background video pass and delete what it wrote, leaving the
+    replay of the first pass as it was; process-video can run it again later.
+    Returns True when stopped and deleted, False when it had finished first
+    (its results stay), None when it would not stop."""
+    import os
+    import signal
+    import time
+    output = Path(output)
+    status = video_status(output) or {}
+    if status.get('state') == 'done':
+        return False
+    pid = status.get('pid') if status.get('state') == 'running' else None
+    if pid:
+        try:
+            # Its own session (start_video_job): stop its whole process group.
+            if os.getpgid(pid) == pid:
+                os.killpg(pid, signal.SIGTERM)
+            else:
+                os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+        end = time.time() + wait
+        while _alive(pid) and time.time() < end:
+            time.sleep(.05)
+        if _alive(pid):
+            return None
+    if (video_status(output) or {}).get('state') == 'done':
+        return False
+    for name in VIDEO_OUTPUTS:
+        path = output/name
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        elif path.exists() or path.is_symlink():
+            path.unlink()
+    return True
+
+
 def add_observed(folder, output):
     """Second pass, run in the background while the replay is already on screen:
     Observed from the video, then Traced again with the video brackets. Slow on
@@ -408,14 +464,16 @@ def add_observed(folder, output):
         inputs = np.load(output/VIDEO_INPUTS)
         before, preferred = report.get('traced'), report.get('preferred_mode')
         seen = observe(folder, output, report, True)
-        sound = hear(folder, report)
-        traced(folder, output, report, inputs['led'], inputs['ink'], float(inputs['offset']), seen, sound)
-        if 'error' in report['traced'] and before and 'error' not in before:
-            # Keep the replay already on screen rather than lose Traced.
-            report['traced'] = dict(before, video_error=report['traced']['error'])
-            if preferred == 'traced':
-                report['preferred_mode'] = 'traced'
-        save_report(output/'quality.json', report)
+        # Traced is rewritten in place from here: a stop (stop_video) waits for it.
+        with _deferred_stop():
+            sound = hear(folder, report)
+            traced(folder, output, report, inputs['led'], inputs['ink'], float(inputs['offset']), seen, sound)
+            if 'error' in report['traced'] and before and 'error' not in before:
+                # Keep the replay already on screen rather than lose Traced.
+                report['traced'] = dict(before, video_error=report['traced']['error'])
+                if preferred == 'traced':
+                    report['preferred_mode'] = 'traced'
+            save_report(output/'quality.json', report)
     except Exception as exc:
         mark_video(output, state='error', started=started, error=f'{type(exc).__name__}: {exc}')
         raise

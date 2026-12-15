@@ -51,6 +51,9 @@ def studio(args):
                                   comparison=results, controls=controls)
             if action != 'new':
                 return
+            # A video pass still running would starve the next recording.
+            review_video(results.parent if results.name == 'results' else results, args, controls,
+                         new=True, video_only=True, results=results)
         return _run(args,controls)
     finally:
         controls.close()
@@ -169,7 +172,7 @@ def _run(args, controls, cal_state=None):
         if getattr(args,'observed',False):
             start_video_job(folder, results)
         action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls)
-        review_video(folder,args,controls)
+        review_video(folder,args,controls,new=action == 'new')
         if action != 'new':
             return
         folder = None
