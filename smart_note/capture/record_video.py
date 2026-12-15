@@ -298,13 +298,17 @@ def led_preview(frame, observation):
 
 
 class TipCapture:
-    """Untimed pivot calibration in the preview: the first TIP starts, the second TIP ends.
+    """Pivot calibration in the preview with one press of TIP.
 
-    The pen may still be in view when TIP is pressed (one hand holds it, the
-    other presses). The clean page is photographed only once the LED has been
-    gone and the view steady for CLEAR_FRAMES frames.
+    TIP, then make a dot, rock the pen and take it away: once the LED has been
+    seen pivoting for a while and then stays gone with a still view, the page
+    is photographed and the fit runs. A second TIP press finishes early.
+    The clean page before is likewise taken only once the LED is gone and the
+    view is steady, so the pen may still be in view when TIP is pressed.
     """
     CLEAR_FRAMES = 8
+    AUTO_CLEAR_FRAMES = 12     # a longer quiet spell ends the pivot by itself
+    MIN_PIVOT_S, MIN_PIVOT_LED = 2., 30
     STEADY_GRAY = 2.5
     TIMEOUT_S = 30.
 
@@ -329,7 +333,7 @@ class TipCapture:
             self.worker.start()
             self._wait_clear('clear_before')
         elif self.phase == 'rocking':
-            self._wait_clear('clear_after')
+            self._wait_clear('clear_after')     # optional: finish now
 
     def _wait_clear(self, phase):
         self.phase = phase
@@ -383,18 +387,24 @@ class TipCapture:
         if self.phase is None:
             return
         gray = cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
-        if self.phase == 'rocking':
-            self.led.append((time.monotonic_ns()-self.t0, point))
-            return
         small = cv2.resize(gray, (80,60), interpolation=cv2.INTER_AREA).astype(np.float32)
         steady = self.previous is not None and np.abs(small-self.previous).mean() < self.STEADY_GRAY
         self.previous = small
         # A clear frame: no LED and nothing moving. Keep only an unbroken run.
         self.recent = self.recent+[gray] if point is None and steady else []
+        if self.phase == 'rocking':
+            self.led.append((time.monotonic_ns()-self.t0, point))
+            seen = sum(p is not None for _, p in self.led)
+            if (len(self.recent) >= self.AUTO_CLEAR_FRAMES and seen >= self.MIN_PIVOT_LED
+                    and time.monotonic()-self.rocking_since >= self.MIN_PIVOT_S):
+                self.after = self.recent[-3:]
+                self._finish()
+            return
         if len(self.recent) >= self.CLEAR_FRAMES:
             if self.phase == 'clear_before':
                 self.before = self.recent[-5:]
                 self.rocking_since = time.monotonic()
+                self.recent, self.led = [], []
                 self.phase = 'rocking'
             else:
                 self.after = self.recent[-3:]
@@ -407,7 +417,7 @@ class TipCapture:
         if self.phase == 'clear_before':
             return 'TIP | Pen out of view first'
         if self.phase == 'rocking':
-            return f'TIP {time.monotonic()-self.rocking_since:.0f}s | Dot, rock, lift, then TIP'
+            return f'TIP {time.monotonic()-self.rocking_since:.0f}s | Dot, rock, take pen away'
         if self.phase == 'clear_after':
             return 'TIP | Move hand and pen out of view'
         return self.message

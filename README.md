@@ -144,19 +144,20 @@ It is a button in the preview, like CAL, and it is not timed. Start Studio
 as usual with `--with-imu --green-led`; the preview then shows
 Start | CAL | TIP | Cancel (GPIO 27 is TIP; touch the view to hide the labels).
 
-1. Press TIP. If the pen is still in view the label says
-   `TIP | Pen out of view first`; the clean page is photographed only once
-   the LED is gone and the view is still for about 0.3 s. Then the label
-   becomes `TIP 0s | Dot, rock, lift, then TIP` with a seconds counter.
-   Take your time.
-2. Press the tip down in a corner of the page to make one small dot.
-   Keep the tip on the dot.
-3. Rock the pen forward, back, left and right (15-30 degrees) for a few seconds.
-4. Lift straight up and press TIP again; you may still hold the pen.
-   The label says `TIP | Move hand and pen out of view` until the view is
-   clear and still, then photographs the dot and fits.
-5. The label shows `TIP OK | tip dx,dy px from LED`, or `TIP failed | reason`
-   (press TIP again to retry with a new dot). Then press Start and write.
+1. Press TIP once. (If the pen is in view the label says
+   `TIP | Pen out of view first` until it is gone.)
+2. When the label says `TIP 0s | Dot, rock, take pen away`: press the tip
+   down to make one small dot, keep the tip on it and rock the pen forward,
+   back, left and right (15-30 degrees) for a few seconds.
+3. Take the pen away. After about half a second of a still view without the
+   LED, the page is photographed and the label shows
+   `TIP OK | tip dx,dy px from LED` or `TIP failed | reason`. Pressing TIP
+   again also finishes at once.
+4. Press Start and write as usual.
+
+The dot is searched only where the LED was, after dividing out smooth
+lighting, and only small compact marks count. Exposure changes, arm shadows
+and a hand elsewhere in the view therefore do not stop it.
 
 The new dot is the true tip position. Each LED sample while the pen pivots
 gives one offset (tip - LED); the IMU is read during the same time for the

@@ -200,7 +200,7 @@ def test_tip_button_waits_for_a_clear_view_at_both_presses(tmp_path):
     assert tip.label() == 'TIP | Pen out of view first'
     for _ in range(10):
         tip.frame(blank, None)
-    assert tip.label().endswith('Dot, rock, lift, then TIP')
+    assert tip.label().endswith('Dot, rock, take pen away')
     start = time.monotonic()
     while time.monotonic() - start < 2.6:      # the user takes as long as they need
         tip.frame(with_pen, led)
@@ -221,6 +221,29 @@ def test_tip_button_waits_for_a_clear_view_at_both_presses(tmp_path):
     assert tc.calibrate_session(take)['offset_px'] == saved['offset_px']
 
 
+def test_one_press_is_enough_the_pen_leaving_ends_it(tmp_path):
+    import time
+    from smart_note.capture.record_video import TipCapture
+    blank, dotted, with_pen = _pages()
+    tip = TipCapture(tmp_path / 'data', reader=FlatReader)
+    tip.press()
+    for _ in range(40):                        # clean page, no pen yet: must not finish
+        tip.frame(blank, None)
+    assert tip.label().endswith('take pen away')
+    start = time.monotonic()
+    while time.monotonic() - start < 2.4:
+        tip.frame(with_pen, tuple(DOT - OFFSET))
+        time.sleep(1 / 30)
+    for _ in range(6):                         # LED briefly hidden while rocking: keep going
+        tip.frame(with_pen, None)
+        tip.frame(with_pen, tuple(DOT - OFFSET))
+    assert tip.active
+    for _ in range(14):                        # pen taken away, view still
+        tip.frame(dotted, None)
+    assert not tip.active
+    assert tip.label().startswith('TIP OK'), tip.label()
+
+
 def test_tip_button_reports_a_missing_dot(tmp_path):
     from smart_note.capture.record_video import TipCapture
     blank, _, _ = _pages()
@@ -239,8 +262,22 @@ def test_tip_button_reports_a_missing_dot(tmp_path):
 def test_hand_left_in_the_photo_is_named_as_such():
     blank, _, with_pen = _pages()
     gray = lambda image: cv2.cvtColor(image, cv2.COLOR_BGR2GRAY).astype(np.float32)
-    with pytest.raises(ValueError, match='Hand or pen still in view'):
+    with pytest.raises(ValueError, match='Hand or pen still'):
         tc.find_dot(gray(blank), gray(with_pen))
+
+
+def test_dot_found_despite_exposure_shadow_and_a_hand_elsewhere():
+    rng = np.random.default_rng(1)
+    yy, xx = np.mgrid[:480, :640]
+    paper = 200 + rng.normal(0, 1.5, (480, 640))
+    before = paper.copy()
+    after = paper * .82                                         # auto exposure went darker
+    after *= 1 - .35 * np.exp(-((xx - 380) ** 2 + (yy - 330) ** 2) / (2 * 90. ** 2))  # arm shadow
+    cv2.circle(after, (300, 220), 2, 50, -1)                    # the dot
+    cv2.circle(after, (600, 60), 50, 90, -1)                    # a hand at the edge of the view
+    led = np.array([[300 + 60 + 15 * np.cos(a), 220 + 25 + 15 * np.sin(a)] for a in np.linspace(0, 6, 40)])
+    dot = tc.find_dot(before.astype(np.float32), after.astype(np.float32), led)
+    assert np.allclose(dot, [300, 220], atol=1)
 
 
 def test_tip_key_and_touch_button():

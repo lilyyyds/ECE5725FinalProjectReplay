@@ -34,8 +34,26 @@ def _gray(path):
     return image.astype(np.float32)
 
 
-def find_dot(before, after):
-    """Centre (x, y) of the single new dark mark in `after`. Raises ValueError otherwise."""
+def _near_led(shape, led, scale):
+    """Pixels the tip can reach: within REACH_PX of a good share of the LED positions."""
+    if led is None or not len(led):
+        return np.ones(shape, bool)
+    count = np.zeros(shape, np.float32)
+    for x, y in np.asarray(led, float):
+        stamp = np.zeros(shape, np.uint8)
+        cv2.circle(stamp, (int(round(x)), int(round(y))), int(REACH_PX * scale), 1, -1)
+        count += stamp
+    return count >= max(1, min(10, len(led) // 3))
+
+
+def find_dot(before, after, led=None):
+    """Centre (x, y) of the new dot in `after`. Raises ValueError otherwise.
+
+    Hands and arms change light and cast shadows, and the preview exposure is
+    still automatic, so compare the photos after dividing out the smooth
+    lighting, look only where the pen was (`led`, camera px), and accept only
+    small compact marks: a dot, not a shadow or a hand.
+    """
     scale = before.shape[1] / 640.
     (dx, dy), _ = cv2.phaseCorrelate(cv2.GaussianBlur(before, (0, 0), 2),
                                      cv2.GaussianBlur(after, (0, 0), 2))
@@ -43,26 +61,40 @@ def find_dot(before, after):
         # Pressing the pen can nudge the paper by a pixel or two.
         after = cv2.warpAffine(after, np.float32([[1, 0, -dx], [0, 1, -dy]]), after.shape[::-1],
                                borderMode=cv2.BORDER_REPLICATE)
-    darker = cv2.GaussianBlur(before, (0, 0), 1) - cv2.GaussianBlur(after, (0, 0), 1)
+    flat = lambda image: cv2.GaussianBlur(image, (0, 0), 1) / np.maximum(
+        cv2.GaussianBlur(image, (0, 0), 10 * scale), 1.)
+    darker = flat(before) - flat(after)            # relative darkening, 0.5 = half as bright
     noise = 1.4826 * np.median(np.abs(darker - np.median(darker)))
-    mask = (darker > max(18., 6 * noise)).astype(np.uint8)
+    region = _near_led(darker.shape, led, scale)
+    mask = ((darker > max(.07, 6 * noise)) & region).astype(np.uint8)
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
     count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
-    marks = sorted(range(1, count), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
-    marks = [i for i in marks if stats[i, cv2.CC_STAT_AREA] >= 3]
-    if not marks:
+    dots, lines, blobs = [], 0, 0
+    for i in range(1, count):
+        area = stats[i, cv2.CC_STAT_AREA]
+        size = max(stats[i, cv2.CC_STAT_WIDTH], stats[i, cv2.CC_STAT_HEIGHT])
+        if area < 3:
+            continue
+        if size > 120 * scale or area > 1500 * scale ** 2:
+            blobs += 1
+        elif size > 40 * scale:
+            lines += 1
+        else:
+            ys, xs = np.nonzero(labels == i)
+            weight = darker[ys, xs]
+            dots.append((float(weight.sum()), np.array([np.average(xs, weights=weight),
+                                                        np.average(ys, weights=weight)])))
+    if not dots:
+        if blobs:
+            raise ValueError('Hand or pen still covers the dot: take the pen away')
+        if lines:
+            raise ValueError('The mark is a line, not a dot: keep the tip still while rocking')
         raise ValueError('No new dot found: press the tip firmly enough to leave a mark')
-    best = marks[0]
-    size = max(stats[best, cv2.CC_STAT_WIDTH], stats[best, cv2.CC_STAT_HEIGHT])
-    if size > 120 * scale or stats[best, cv2.CC_STAT_AREA] > 1500 * scale ** 2:
-        raise ValueError('Hand or pen still in view: move both out before the photo')
-    if size > 40 * scale:
-        raise ValueError('The mark is a line, not a dot: keep the tip still while rocking')
-    if len(marks) > 1 and stats[marks[1], cv2.CC_STAT_AREA] > .5 * stats[best, cv2.CC_STAT_AREA]:
-        raise ValueError('More than one new mark: make a single dot on clean paper')
-    ys, xs = np.nonzero(labels == best)
-    weight = darker[ys, xs]
-    return np.array([np.average(xs, weights=weight), np.average(ys, weights=weight)])
+    dots.sort(key=lambda d: -d[0])
+    if (len(dots) > 1 and dots[1][0] > .6 * dots[0][0]
+            and np.linalg.norm(dots[1][1] - dots[0][1]) > 15 * scale):
+        raise ValueError('More than one new dot near the pen: make one dot on a clean spot')
+    return dots[0][1]
 
 
 def read_led(session):
@@ -222,12 +254,13 @@ def calibrate_session(session):
     meta = json.loads((session / 'metadata.json').read_text())
     before = _gray(session / (meta.get('page_before') or 'page_before.png'))
     after = _gray(session / (meta.get('page_after') or 'page_after.png'))
-    dot = find_dot(before, after)
+    led = read_led(session)
+    dot = find_dot(before, after, led[:, 1:])
     try:
         gt, gravity = read_gravity(session)
     except (ValueError, OSError):
         gt, gravity = None, None
-    result = fit(read_led(session), gt, gravity, dot, before.shape[1] / 640.)
+    result = fit(led, gt, gravity, dot, before.shape[1] / 640.)
     result['source'] = session.name
     return result
 
