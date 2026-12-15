@@ -16,7 +16,7 @@ def test_record_uses_one_clock_and_preserves_fault(tmp_path):
     calls = []
     def read():
         calls.append(1)
-        if len(calls) == 4: raise OSError('Disconnected')
+        if len(calls) >= 4: raise OSError('Disconnected')
         return (0, 0, 9.81, 0, 0, 0)
     session = tmp_path / 'sample'
     meta = record_session(read, session, seconds=1, hz=100, clock=clock.clock, sleep=clock.sleep)
@@ -28,6 +28,20 @@ def test_record_uses_one_clock_and_preserves_fault(tmp_path):
     assert events[-1]['timestamp_ns'] >= 20000000
     with pytest.raises(FileExistsError):
         record_session(read, session, seconds=1)
+
+
+def test_record_skips_a_single_failed_read(tmp_path):
+    clock = Clock()
+    calls = []
+    def read():
+        calls.append(1)
+        if len(calls) in (4, 9, 10): raise OSError('[Errno 121] Remote I/O error')
+        return (0, 0, 9.81, 0, 0, 0)
+    meta = record_session(read, tmp_path / 'sample', seconds=.2, hz=100, clock=clock.clock, sleep=clock.sleep)
+    assert meta['status'] == 'completed'
+    assert meta['read_errors'] == 3
+    rows = np.loadtxt(tmp_path / 'sample' / 'imu.csv', delimiter=',', skiprows=1)
+    assert np.diff(rows[:, 0]).max() <= 30_000_000
 
 
 def test_record_rejects_invalid_rate(tmp_path):

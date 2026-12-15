@@ -323,7 +323,7 @@ class TipCapture:
         if self.phase is None:
             self.t0 = time.monotonic_ns()
             self.before, self.after, self.led, self.imu = [], [], [], []
-            self.error, self.message, self.result = None, None, None
+            self.error, self.message, self.result, self.read_errors = None, None, None, 0
             self.stop = threading.Event()
             self.worker = threading.Thread(target=self._read_imu, daemon=True)
             self.worker.start()
@@ -335,22 +335,48 @@ class TipCapture:
         self.phase = phase
         self.recent, self.previous, self.waiting_since = [], None, time.monotonic()
 
+    def _open(self):
+        if self.reader is not None:
+            return self.reader()
+        from .record_imu import ISM330Reader
+        return ISM330Reader(self.address)
+
     def _read_imu(self):
-        try:
-            if self.reader is None:
-                from .record_imu import ISM330Reader
-                reader = ISM330Reader(self.address)
-            else:
-                reader = self.reader()
+        """Read the IMU until stopped. Rocking flexes the cable, so a failed read is
+        skipped and the sensor reopened after a run of failures. The IMU only adds
+        the tilt check: without it the fit falls back to a constant offset."""
+        reader, failures, reopened = None, 0, 0
+        while not self.stop.is_set():
             try:
-                while not self.stop.is_set():
-                    values = reader.read()
-                    self.imu.append((time.monotonic_ns()-self.t0, *values))
-                    self.stop.wait(.008)
-            finally:
+                if reader is None:
+                    reader = self._open()
+                values = reader.read()
+                self.imu.append((time.monotonic_ns()-self.t0, *values))
+                failures = 0
+            except Exception as exc:
+                failures += 1
+                self.read_errors = getattr(self, 'read_errors', 0) + 1
+                self.error = f'{type(exc).__name__}: {exc}'
+                if reader is None:
+                    reopened += 1      # opening the sensor itself failed
+                elif failures >= 5:
+                    try:
+                        reader.close()
+                    except Exception:
+                        pass
+                    reader, failures = None, 0
+                    reopened += 1
+                if reopened > 3:
+                    print(f'TIP: IMU unavailable ({self.error}); fitting without tilt', flush=True)
+                    break
+                self.stop.wait(.05)
+                continue
+            self.stop.wait(.008)
+        if reader is not None:
+            try:
                 reader.close()
-        except Exception as exc:
-            self.error = f'{type(exc).__name__}: {exc}'
+            except Exception:
+                pass
 
     def frame(self, frame, point):
         """Feed every preview frame and the LED point seen in it."""
@@ -399,13 +425,15 @@ class TipCapture:
         self.phase = None
         try:
             if self.error:
-                raise ValueError(f'IMU read failed ({self.error})')
+                print(f'TIP: {getattr(self, "read_errors", 0)} IMU read errors, last {self.error}', flush=True)
             folder = self.root/time.strftime('tipcal_%Y%m%d_%H%M%S')
             tip_calibration.write_take(folder, self.before, self.after, self.led, self.imu)
             self.result = tip_calibration.calibrate_session(folder)
             tip_calibration.save(self.result, self.root/tip_calibration.FILE)
             dx, dy = self.result['offset_px']
             self.message = f'TIP OK | tip {dx:+.0f},{dy:+.0f} px from LED'
+            if self.result.get('rocking_deg') is None:
+                self.message += ' (no IMU)'
             print(tip_calibration.summary(self.result), flush=True)
             print(f'Saved {self.root/tip_calibration.FILE}', flush=True)
         except (ValueError, OSError) as exc:

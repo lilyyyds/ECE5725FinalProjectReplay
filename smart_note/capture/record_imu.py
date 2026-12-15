@@ -7,6 +7,11 @@ from pathlib import Path
 import time
 
 
+# A flexing cable can make one I2C read fail. Skip up to this many in a row
+# (at 100 Hz the gap stays within the 50 ms that processing accepts).
+READ_RETRIES = 3
+
+
 def record_session(read, folder, hz=100., seconds=0., stop=None, label='', session_id='',
                    clock=time.monotonic_ns, sleep=time.sleep, origin_ns=None, ready=None,
                    hold_required=False, calibration=None, on_hold=None,
@@ -34,6 +39,7 @@ def record_session(read, folder, hz=100., seconds=0., stop=None, label='', sessi
     (folder / 'events.json').write_text(json.dumps(events, indent=2), encoding='utf-8')
     deadline = start
     first = last = None
+    failures = 0
     try:
         with (folder / 'imu.csv').open('x', newline='', encoding='utf-8') as stream:
             writer = csv.writer(stream)
@@ -50,8 +56,18 @@ def record_session(read, folder, hz=100., seconds=0., stop=None, label='', sessi
                     if len(values) != 6 or not all(math.isfinite(v) for v in values):
                         raise ValueError('Sensor returned an invalid six-axis sample')
                 except (OSError, RuntimeError, ValueError) as exc:
-                    meta.update(status='sensor_error', error=str(exc))
-                    break
+                    failures += 1
+                    meta['read_errors'] = meta.get('read_errors', 0) + 1
+                    if failures > READ_RETRIES:
+                        meta.update(status='sensor_error', error=str(exc))
+                        break
+                    deadline += round(1e9 / hz)
+                    current = clock()
+                    if deadline < current:
+                        deadline = current + round(1e9 / hz)
+                    sleep(max(0., (deadline - current) / 1e9))
+                    continue
+                failures = 0
                 stamp = now - start
                 writer.writerow([stamp, *values])
                 if hold_required and 'hold_status' not in meta:

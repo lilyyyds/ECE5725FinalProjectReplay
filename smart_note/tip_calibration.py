@@ -135,23 +135,29 @@ def _ridge(X, Y, lam=1e-3):
 
 
 def fit(led, gravity_t, gravity, dot, scale=1.):
-    """Fit the offset (tip - LED) as a constant and, if it helps, a linear function of tilt."""
+    """Fit the offset (tip - LED) as a constant and, if it helps, a linear function of tilt.
+
+    gravity may be None (IMU unavailable): the dot and the LED alone give the
+    constant offset, which is what Observed uses most.
+    """
     rows = pivot_samples(led, dot, scale)
-    if rows[0, 0] < gravity_t[0] or rows[-1, 0] > gravity_t[-1]:
-        raise ValueError('The IMU recording does not cover the pivot')
-    g = np.column_stack([np.interp(rows[:, 0], gravity_t, gravity[:, k]) for k in range(3)])
-    g /= np.linalg.norm(g, axis=1, keepdims=True)
-    up = np.median(g, axis=0)
-    up /= np.linalg.norm(up)
-    basis = _basis(up)
-    X = tilt_features(g, up, basis)
+    have_imu = (gravity is not None and len(gravity_t) > 1
+                and gravity_t[0] <= rows[0, 0] and rows[-1, 0] <= gravity_t[-1])
+    if have_imu:
+        g = np.column_stack([np.interp(rows[:, 0], gravity_t, gravity[:, k]) for k in range(3)])
+        g /= np.linalg.norm(g, axis=1, keepdims=True)
+        up = np.median(g, axis=0)
+        up /= np.linalg.norm(up)
+        basis = _basis(up)
+        X = tilt_features(g, up, basis)
+    else:
+        X = np.zeros((len(rows), 0))
     offset = dot - rows[:, 1:]
     # Drop samples where the tip clearly slipped, judged against a robust constant.
     centre = np.median(offset, axis=0)
     spread = np.linalg.norm(offset - centre, axis=1)
     keep = spread <= 3 * np.median(spread) + 3 * scale
     X, offset, stamps = X[keep], offset[keep], rows[keep, 0]
-    tilt_deg = float(np.degrees(np.arctan(np.linalg.norm(X, axis=1)).max()))
     block = ((stamps - stamps[0]) / .4).astype(int) % 4
     const_err, tilt_err = [], []
     for b in range(4):
@@ -159,22 +165,29 @@ def fit(led, gravity_t, gravity, dot, scale=1.):
         if test.all() or not test.any():
             continue
         const_err.append(offset[test] - np.median(offset[~test], axis=0))
-        w = _ridge(X[~test], offset[~test])
-        tilt_err.append(offset[test] - np.column_stack([np.ones(test.sum()), X[test]]) @ w)
+        if have_imu:
+            w = _ridge(X[~test], offset[~test])
+            tilt_err.append(offset[test] - np.column_stack([np.ones(test.sum()), X[test]]) @ w)
     const_err = float(np.median(np.linalg.norm(np.vstack(const_err), axis=1)))
+    result = dict(
+        version=1, created_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        image_width=int(round(640 * scale)), dot_px=dot.round(2).tolist(),
+        offset_px=np.median(offset, axis=0).round(2).tolist(), use_tilt=False,
+        samples=int(len(offset)), duration_s=float(stamps[-1] - stamps[0]), rocking_deg=None,
+        heldout_error_px=dict(constant=round(const_err, 2), tilt=None))
+    if not have_imu:
+        return result
+    tilt_deg = float(np.degrees(np.arctan(np.linalg.norm(X, axis=1)).max()))
     tilt_err = float(np.median(np.linalg.norm(np.vstack(tilt_err), axis=1)))
     use_tilt = tilt_deg >= MIN_TILT_DEG and tilt_err <= GAIN_NEEDED * const_err
     w = _ridge(X, offset)
-    return dict(
-        version=1, created_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
-        image_width=int(round(640 * scale)), dot_px=dot.round(2).tolist(),
-        offset_px=(w[0] if use_tilt else np.median(offset, axis=0)).round(2).tolist(),
-        use_tilt=bool(use_tilt), gain_px_per_rad=w[1:].T.round(3).tolist(),
-        up=up.round(6).tolist(), basis=basis.round(6).tolist(),
-        max_tilt_rad=float(np.linalg.norm(X, axis=1).max()),
-        samples=int(len(offset)), duration_s=float(stamps[-1] - stamps[0]),
-        rocking_deg=round(tilt_deg, 1),
-        heldout_error_px=dict(constant=round(const_err, 2), tilt=round(tilt_err, 2)))
+    if use_tilt:
+        result['offset_px'] = w[0].round(2).tolist()
+    result.update(use_tilt=bool(use_tilt), gain_px_per_rad=w[1:].T.round(3).tolist(),
+                  up=up.round(6).tolist(), basis=basis.round(6).tolist(),
+                  max_tilt_rad=float(np.linalg.norm(X, axis=1).max()), rocking_deg=round(tilt_deg, 1))
+    result['heldout_error_px']['tilt'] = round(tilt_err, 2)
+    return result
 
 
 def write_take(folder, before, after, led_rows, imu_rows):
@@ -210,7 +223,10 @@ def calibrate_session(session):
     before = _gray(session / (meta.get('page_before') or 'page_before.png'))
     after = _gray(session / (meta.get('page_after') or 'page_after.png'))
     dot = find_dot(before, after)
-    gt, gravity = read_gravity(session)
+    try:
+        gt, gravity = read_gravity(session)
+    except (ValueError, OSError):
+        gt, gravity = None, None
     result = fit(read_led(session), gt, gravity, dot, before.shape[1] / 640.)
     result['source'] = session.name
     return result
@@ -259,7 +275,9 @@ def offsets_at(calibration, session, times, origin):
 def summary(result):
     dx, dy = result['offset_px']
     err = result['heldout_error_px']
+    text = (f"Tip offset ({dx:+.1f}, {dy:+.1f}) px from LED | {result['samples']} samples over "
+            f"{result['duration_s']:.1f} s | held-out error {err['constant']:.1f} px constant")
+    if result['rocking_deg'] is None:
+        return text + ' | no IMU data, tilt not checked'
     tilt = 'used' if result['use_tilt'] else 'not used'
-    return (f"Tip offset ({dx:+.1f}, {dy:+.1f}) px from LED | {result['samples']} samples over "
-            f"{result['duration_s']:.1f} s, rocking {result['rocking_deg']:.0f} deg | held-out error "
-            f"{err['constant']:.1f} px constant, {err['tilt']:.1f} px with tilt ({tilt})")
+    return text + f", {err['tilt']:.1f} px with tilt ({tilt}), rocking {result['rocking_deg']:.0f} deg"

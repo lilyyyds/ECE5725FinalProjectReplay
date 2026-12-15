@@ -74,6 +74,52 @@ def test_offset_independent_of_tilt_keeps_a_constant(tmp_path):
     assert np.allclose(result['offset_px'], OFFSET, atol=1.5)
 
 
+def test_constant_offset_without_imu_data(tmp_path):
+    import shutil
+    session = make_session(tmp_path / 'cal', gain=np.zeros((2, 2)))
+    shutil.rmtree(session / 'imu')
+    result = tc.calibrate_session(session)
+    assert result['rocking_deg'] is None and not result['use_tilt']
+    assert np.allclose(result['offset_px'], OFFSET, atol=1.5)
+    assert 'no IMU data' in tc.summary(result)
+    assert np.allclose(tc.offsets_at(result, session, np.array([1., 2.]), 0.), [OFFSET] * 2, atol=1.5)
+
+
+def test_tip_survives_flaky_imu_reads(tmp_path):
+    from smart_note.capture.record_video import TipCapture
+    blank, dotted, _ = _pages()
+
+    class Flaky(FlatReader):
+        count = 0
+
+        def read(self):
+            Flaky.count += 1
+            if Flaky.count % 4 == 0:
+                raise OSError('[Errno 121] Remote I/O error')
+            return super().read()
+
+    class Dead:
+        def __init__(self):
+            raise OSError('[Errno 121] Remote I/O error')
+
+    import time
+    for reader, has_imu in ((Flaky, True), (Dead, False)):
+        tip = TipCapture(tmp_path / reader.__name__, reader=reader)
+        tip.press()
+        for _ in range(10):
+            tip.frame(blank, None)
+        start = time.monotonic()
+        while time.monotonic() - start < 2.6:
+            tip.frame(dotted, tuple(DOT - OFFSET))
+            time.sleep(1 / 30)
+        tip.press()
+        for _ in range(10):
+            tip.frame(dotted, None)
+        assert tip.label().startswith('TIP OK'), tip.label()
+        assert tip.label().endswith('(no IMU)') != has_imu
+        assert tip.read_errors > 0
+
+
 def test_rejects_missing_or_ambiguous_dot(tmp_path):
     session = make_session(tmp_path / 'none', dots=())
     with pytest.raises(ValueError, match='No new dot'):

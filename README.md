@@ -161,7 +161,12 @@ Start | CAL | TIP | Cancel (GPIO 27 is TIP; touch the view to hide the labels).
 The new dot is the true tip position. Each LED sample while the pen pivots
 gives one offset (tip - LED); the IMU is read during the same time for the
 tilt. The fit keeps a tilt term only if it predicts held-out samples at least
-20 % better than a constant offset. The result is saved as
+20 % better than a constant offset. Rocking flexes the IMU cable, so failed
+I2C reads are skipped and the sensor is reopened; if the IMU stays
+unreadable the label ends in `(no IMU)` and only the constant offset is fitted
+(the dot and the LED are enough for it). Recordings also skip up to 3 failed
+IMU reads in a row and count them as `read_errors` in `imu/metadata.json`.
+The result is saved as
 `data/tip_calibration.json` (raw data in `data/tipcal_YYYYMMDD_HHMMSS`), and
 every later take gets a copy in its own folder. Do it once; redo it after
 moving the camera or the LED.
