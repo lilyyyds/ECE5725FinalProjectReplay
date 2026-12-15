@@ -556,18 +556,32 @@ Integrated motion can drift and does not establish the physical tip path.
 ### IMU only (first attempt)
 
 The last entry in the mode list, `IMU only`, draws the relative displacement
-from `imu_filtered.csv`: the pen path from the IMU alone, with the filter above
-(0.15 Hz high-pass by default) and nothing from the camera. It covers the
-writing only (Traced's first to last timed ink, else the Fused span, padded
-0.3 s); the hand moving into place before writing would otherwise fill the
-view. The view is the best-fit plane of the path, seen from above when it lies
-within 35 degrees of horizontal. Grid lines are 1 cm, colour runs purple to
-yellow with time, the green dot is the start and the red cross the end. Heading
-is unknown, so the picture can be turned compared with the page.
+from `imu_filtered.csv`: the pen path from the IMU alone, with nothing from the
+camera. It covers the writing only (Traced's first to last timed ink, else the
+Fused span, padded 0.3 s); the hand moving into place before writing would
+otherwise fill the view.
 
-It is there to compare, not to replay: on takes 23, 24, 28 and 29 no letter
-can be read in it, which is why the project uses the camera for position and
-the IMU for timing and motion between frames.
+- Filter: tap the drawing (or press F) to switch the velocity high-pass between
+  the one the take was processed with (0.15 Hz by default), 0.075 Hz, 0.30 Hz
+  and none. The others are recomputed from the stored low-passed acceleration;
+  the recomputed 0.15 Hz path matches the stored one within 0.02 cm.
+- Auto plane: the best-fit plane of the path, seen from above (`table`) when it
+  lies within 35 degrees of horizontal, otherwise `upright` with gravity up. The
+  legend gives the plane, its angle and the grid step (1 cm, coarser when the
+  path drifted metres).
+- Pen sound: when the microphone heard the pen along at least a quarter of the
+  writing (as for Traced), the path is thick where the pen was heard on the
+  paper and thin where it was silent. Otherwise the legend says why it is unused.
+
+Colour runs purple to yellow with time, the green dot is the start and the red
+cross the end. Heading is unknown, so the picture can be turned compared with
+the page.
+
+It is there to compare, not to replay: on takes 23, 24, 28 and 29 no letter can
+be read with any of the filters. A lower cutoff keeps more drift (no high-pass:
+metres on take 24), a higher one removes real strokes, which are slow too. This
+is why the project uses the camera for position and the IMU for timing and
+motion between frames.
 
 ## Other video replay workflows
 

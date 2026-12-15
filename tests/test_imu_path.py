@@ -3,16 +3,17 @@ import csv
 import numpy as np
 import pytest
 
-from smart_note.replay.imu_path import ImuPath, load_path, plane_view, writing_window
+from smart_note.replay.imu_path import LEGEND, ImuPath, load_path, plane_view, writing_window
 
 
-def write_path(path, t, p_m, active):
+def write_path(path, t, p_m, active, linear=None):
     names = ['linear_m_s2', 'gyro_rad_s', 'velocity_m_s', 'position_m']
     with path.open('w', newline='') as stream:
         writer = csv.writer(stream)
         writer.writerow(['timestamp_ns', *[f'{n}_{a}' for n in names for a in 'xyz'], 'pen_candidate', 'active'])
         for i, stamp in enumerate(t):
-            writer.writerow([round(stamp*1e9), *[0.]*9, *p_m[i], -1, int(active[i])])
+            accel = [0.]*3 if linear is None else list(linear[i])
+            writer.writerow([round(stamp*1e9), *accel, *[0.]*6, *p_m[i], -1, int(active[i])])
     return path
 
 
@@ -28,8 +29,8 @@ def circle(tmp_path, plane='xy', moving=(.5, 2.5)):
 
 def test_path_keeps_the_moving_samples_in_cm(tmp_path):
     path, _ = circle(tmp_path)
-    t, p = load_path(path)
-    assert t[0] == 0 and np.allclose(p[0], 0)
+    t, p, clock = load_path(path)
+    assert t[0] == 0 and np.allclose(p[0], 0) and clock[0] == pytest.approx(.2)
     assert t[-1] == pytest.approx(2.6, abs=.02)             # 0.5..2.5 s padded 0.3 s
     assert np.ptp(p[:, 0]) == pytest.approx(4, abs=.05) and np.ptp(p[:, 1]) == pytest.approx(4, abs=.05)
 
@@ -38,7 +39,7 @@ def test_path_is_cut_to_the_writing_on_the_camera_clock(tmp_path):
     path, _ = circle(tmp_path)
     report = dict(traced=dict(start_s=1., end_s=2.), sync=dict(first_imu_minus_camera_ms=-200.))
     assert writing_window(report) == (1., 2.)
-    t, _ = load_path(path, report)
+    t, _, _ = load_path(path, report)
     # Camera started 0.2 s after the IMU's first sample: writing is 1.2..2.2 s on the IMU clock.
     assert t[-1] == pytest.approx(1.6, abs=.02)
     fused = dict(fusion=dict(start_s=1., span_s=.5))
@@ -46,11 +47,12 @@ def test_path_is_cut_to_the_writing_on_the_camera_clock(tmp_path):
 
 
 def test_auto_plane_is_seen_from_above_on_a_table_and_upright_on_a_wall(tmp_path):
-    flat = plane_view(np.column_stack([np.cos(np.linspace(0, 6, 50)), np.sin(np.linspace(0, 6, 50)), np.zeros(50)]))
-    assert np.ptp(flat, 0) == pytest.approx([2, 2], abs=.05)
+    flat, on_table, angle = plane_view(np.column_stack([np.cos(np.linspace(0, 6, 50)), np.sin(np.linspace(0, 6, 50)), np.zeros(50)]))
+    assert np.ptp(flat, 0) == pytest.approx([2, 2], abs=.05) and on_table and angle < 1
     wall = np.column_stack([np.cos(np.linspace(0, 6, 50)), np.zeros(50), 3*np.sin(np.linspace(0, 6, 50))])
-    view = plane_view(wall)
+    view, on_table, angle = plane_view(wall)
     assert np.ptp(view[:, 1]) == pytest.approx(6, abs=.05)  # gravity stays 'up'
+    assert not on_table and angle == pytest.approx(90, abs=1)
 
 
 def test_replay_draws_the_path_as_time_passes(tmp_path):
@@ -66,6 +68,47 @@ def test_replay_draws_the_path_as_time_passes(tmp_path):
     assert engine.position == engine.duration and not engine.playing
 
 
+def sound_heard(during, until=3.):
+    at = np.arange(0, until, .01)
+    return dict(t=at, on=(at >= during[0]) & (at <= during[1]), info=dict(pen_heard=True))
+
+
+def test_pen_sound_draws_the_path_thick_on_paper_and_thin_in_the_air(tmp_path):
+    path, _ = circle(tmp_path)
+    plain = ImuPath(path)
+    assert plain.legend() == ['auto plane: table, 0 deg, 1 cm grid']
+    engine = ImuPath(path)
+    engine.hear(sound_heard((1., 2.)))                       # heard for half of 0.2..2.8 s
+    assert engine.contact is not None and .3 < engine.heard_share < .5
+    assert engine.contact[np.searchsorted(engine.clock, 1.5)] and not engine.contact[np.searchsorted(engine.clock, .5)]
+    assert engine.legend()[1] == 'thick = pen heard on paper'
+    strong = lambda image: int((image[LEGEND:].min(axis=2) < 120).sum())   # faded in-air lines excluded
+    assert strong(engine.frame(engine.duration)) < .8 * strong(plain.frame(plain.duration))
+    far = ImuPath(path)
+    far.hear(sound_heard((1., 1.1)))                         # a mic away from the pen hears a tap
+    assert far.contact is None and far.legend()[1].startswith('mic heard') and far.legend()[1].endswith('not used')
+    silent = ImuPath(path)
+    silent.hear(None)
+    assert silent.legend()[1] == 'no pen sound recorded'
+
+
+def test_tapping_switches_the_high_pass_filter_and_drift_grows_without_it(tmp_path):
+    t = np.arange(0, 6, .01)
+    linear = np.column_stack([.05 + .5*np.sin(2*np.pi*t), .5*np.cos(2*np.pi*t), np.zeros_like(t)])  # circles plus bias
+    path = write_path(tmp_path/'imu_filtered.csv', t, np.zeros((len(t), 3)), np.ones(len(t), bool), linear)
+    engine = ImuPath(path, dict(processing=dict(highpass_hz=.15)))
+    assert engine.filters == [.15, .075, .30, 0.] and engine.filter_name == 'HP 0.15 Hz'
+    extents, grids = {}, {}
+    for _ in engine.filters:
+        engine.next_filter()
+        extents[engine.filter_name], grids[engine.filter_name] = engine.extent.max(), engine.grid_cm
+    assert engine.filter_name == 'HP 0.15 Hz'                # back to the recorded one
+    assert extents['no high-pass'] > 5 * extents['HP 0.3 Hz']
+    assert grids['no high-pass'] > grids['HP 0.3 Hz'] == 1   # a coarser grid on long drift
+    stored_only = ImuPath(circle(tmp_path/'..')[0])           # no acceleration: nothing to recompute
+    assert stored_only.filters == [.15]
+
+
 def test_studio_lists_imu_only_and_switches_to_the_photo_from_it(tmp_path, monkeypatch):
     monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
     monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
@@ -78,16 +121,19 @@ def test_studio_lists_imu_only_and_switches_to_the_photo_from_it(tmp_path, monke
     process(tmp_path/'demo'/'capture', results, ocr='off')
     (results/'imu_filtered.csv').unlink(missing_ok=True)
     circle(results)
-    seen, drawn = [], []
+    seen, drawn, switched = [], [], []
     real_text, real_frame = pitft_ui.menu_text, imu_path.ImuPath.frame
     monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report, video=None: seen.append(name) or real_text(name, report, video))
     monkeypatch.setattr(imu_path.ImuPath, 'frame', lambda self, *a: drawn.append(1) or real_frame(self, *a))
+    monkeypatch.setattr(imu_path.ImuPath, 'next_filter', lambda self: switched.append(1))
     key = lambda name: [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_1 + list(dict.fromkeys(seen)).index(name))]
     pin = lambda p: [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)]
-    batches = iter([lambda: pin(23), lambda: key('imu'), lambda: [], lambda: pin(23), lambda: key('photo'),
-                    lambda: [], lambda: pin(17)])
+    drawing = lambda: [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(160, 100))]
+    batches = iter([lambda: pin(23), lambda: key('imu'), lambda: [], drawing, lambda: pin(23), lambda: key('photo'),
+                    lambda: [], drawing, lambda: pin(17)])
     monkeypatch.setattr(pygame.event, 'get', lambda: next(batches)())
     pitft_ui.run(comparison=results)
     assert list(dict.fromkeys(seen))[-1] == 'imu'
     assert drawn
+    assert switched == [1]                                   # the tap on Photo changed nothing
     assert not pygame.get_init()

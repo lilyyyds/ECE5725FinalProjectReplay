@@ -163,14 +163,22 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             if name=='ocr':
                 return 'OCR | Tap OCR to edit'
             if name=='imu':
-                high = report.get('processing', {}).get('highpass_hz')
                 width, height = imu_path.extent
-                return (f'IMU only' + (f' | HP {high:g} Hz' if high else '')
-                        + f' | {width:.1f}x{height:.1f} cm')
+                return (f'IMU only | {imu_path.filter_name} | {width:.0f}x{height:.0f} cm'
+                        + (' | tap: filter' if len(imu_path.filters) > 1 else ''))
             return name.title()+' | '+rates
         engines = {}
         def mode_engine(name):
             # Decoding PNG and timing files is slow on a Pi; load each mode once.
+            if name == 'imu' and not imu_path.sound_checked:
+                # Read the pen sound only when IMU only is first shown: it takes a moment on a Pi.
+                from ..audio_contact import load_sound
+                take = comparison.parent if comparison.name == 'results' else comparison
+                imu_path.sound_checked = True
+                try:
+                    imu_path.hear(load_sound(take))
+                except (OSError, ValueError, KeyError) as exc:
+                    print(f'IMU only: no pen sound: {exc}', flush=True)
             if name not in engines:
                 engines[name] = imu_path if name == 'imu' else load_engine(comparison/name)
             return engines[name]
@@ -325,6 +333,9 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                     elif event.key == pygame.K_F2 and text_root: action = 6
                     elif event.key == pygame.K_SPACE: action = 3
                     elif event.key == pygame.K_r: action = 4
+                    elif event.key == pygame.K_f and comparison and modes[selected] == 'imu':
+                        imu_path.next_filter()
+                        status = mode_label('imu')
                 elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                     picked = next((i for i, rect in enumerate(items) if rect.collidepoint(event.pos)), None)
                     if picked is not None:
@@ -332,6 +343,10 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                         choose(picked)
                         continue
                     action = next((i for i, rect in enumerate(buttons) if rect.collidepoint(event.pos)), None)
+                    if (action is None and comparison and not menu_open and modes[selected] == 'imu'
+                            and 25 <= event.pos[1] < controls_y):
+                        imu_path.next_filter()          # tap the drawing: next high-pass filter
+                        status = mode_label('imu')
                     if menu_open and action != 0:
                         menu_open = False   # tapping elsewhere closes the list
             if action == 6 and text_root and not busy:
