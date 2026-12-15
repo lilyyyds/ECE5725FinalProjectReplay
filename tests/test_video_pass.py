@@ -90,14 +90,15 @@ def test_studio_starts_one_background_pass(tmp_path, monkeypatch):
         pid = os.getpid()
 
     def popen(command, **kw):
-        started.append(command)
+        started.append((command, kw))
         return Job()
 
     monkeypatch.setattr(subprocess, 'Popen', popen)
     assert start_video_job(folder, results) is not None
     status = video_status(results)
     assert status['state'] == 'running' and status['pid'] == os.getpid()
-    assert 'process-video' in started[0] and str(results) in started[0]
+    assert 'process-video' in started[0][0] and str(results) in started[0][0]
+    assert started[0][1].get('start_new_session')             # survives Ctrl+C in the terminal
     assert start_video_job(folder, results) is None and len(started) == 1   # already running
     os.remove(results/VIDEO_INPUTS)
     mark_video(results, state='error')

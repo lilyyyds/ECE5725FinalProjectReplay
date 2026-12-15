@@ -77,7 +77,10 @@ def start_video_job(folder, results):
     try:
         job = subprocess.Popen([sys.executable, '-m', 'smart_note', 'process-video', str(folder),
                                 '--out', str(results)], stdout=log, stderr=subprocess.STDOUT,
-                               stdin=subprocess.DEVNULL, env=env, cwd=Path(__file__).resolve().parent.parent)
+                               stdin=subprocess.DEVNULL, env=env, cwd=Path(__file__).resolve().parent.parent,
+                               # Its own session: Ctrl+C or closing the terminal after
+                               # Studio exits does not stop it.
+                               start_new_session=True)
     except OSError as exc:
         mark_video(results, state='error', started=time.time(), error=str(exc))
         return None
