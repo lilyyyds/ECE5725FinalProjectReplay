@@ -151,6 +151,30 @@ width. This measures fit to the calibration image, not stroke accuracy.
 A single LED cannot verify pressure, retracing or airborne travel over ink.
 Weak fits retain the IMU fallback. See `fusion.tip_fallback_reason`.
 
+The tap window starts and ends with the pen coming into view and leaving it.
+Fused uses the LED from the first to the last sample within 100 px (at 640 px
+width) of the ink, since the LED sits 60-75 px from the tip, and judges LED
+coverage only there. The alignment sees only ink within that distance of the
+LED path, so a page edge or shadow left in the new-ink mask does not set its
+scale. Before this, Fused fell back on every take from 29 to 36 (LED seen in
+42-71% of the tap window, 92-100% while writing). Now it succeeds on 28, 29,
+33 and 36, and Traced takes its LED + gyro tip there:
+
+| Take | Traced ink reached, before -> after | Ink order vs the video, before -> after |
+| --- | --- | --- |
+| 28 | 0.63 -> 0.86 | 0.99 -> 1.00 |
+| 29 | 0.72 -> 0.68 | 0.98 -> 0.97 |
+| 33 `A` | 0.49 -> 0.57 | -0.23 -> 0.11 |
+| 36 `B` | 0.77 -> 0.79 | 0.73 -> 0.89 |
+
+Order is the rank correlation of each ink pixel's Traced time with the time
+Observed saw it appear. Checked frame by frame: the B of take 36 now goes stem,
+top bump, bottom bump as in the video. The A of take 33 has the left leg before
+the crossbar as in the video, but puts the right leg first (the pen came in over
+it). On 32 the LED moves 171 x 135 px for a 63 x 85 px letter (the pen top
+swings more than the tip), and on 30 and 35 the alignment still fails; those
+keep the LED-only Traced.
+
 In `results/fused/tip.csv`, source 0 is a camera hit, 1 a gyro sample,
 2 a bridged LED dropout and 3 a break. Contact 1 means inferred drawing,
 0 means off-ink and -1 means unknown. Tip speed is in pixels per second.

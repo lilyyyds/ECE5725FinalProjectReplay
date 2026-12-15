@@ -44,6 +44,12 @@ def writing_pass(led, start, stop, width, taps=()):
             break
     rows = led[(led[:, 0] >= start) & (led[:, 0] <= end)]
     ok = np.isfinite(rows[:, 1:]).all(axis=1)
+    # The tap window also holds the pen coming in and leaving the view, with no
+    # LED to see (takes 29-36: 42-71% seen over the window, 92-100% while
+    # writing). Judge coverage from the first to the last LED sighting.
+    if ok.any():
+        seen = np.flatnonzero(ok)
+        rows, ok = rows[seen[0]:seen[-1]+1], ok[seen[0]:seen[-1]+1]
     if ok.sum() < 14 or ok.mean() < .70 or np.diff(rows[ok, 0]).max() > MAX_LED_GAP_S:
         raise ValueError('LED coverage or continuity too low')
     return rows
@@ -139,8 +145,39 @@ def recover_lead(track, xy, state, ink, skeleton, gyro):
                 error_px=float(error),gyro_agreement=float(agreement))
 
 
+# The LED sits 60-75 px from the tip (tip calibrations of takes 23-36), so
+# while writing it stays within this distance of the ink.
+INK_REACH_PX = 100.
+def near_ink(rows, skeleton, reach=INK_REACH_PX):
+    """Drop the pen coming into view and leaving it: rows before the first and
+    after the last LED sample within reach of the ink."""
+    reach *= skeleton.shape[1] / 640.
+    distance = cv2.distanceTransform((~skeleton).astype('uint8'), cv2.DIST_L2, 5)
+    ok = np.isfinite(rows[:, 1:]).all(axis=1)
+    h, w = skeleton.shape
+    x, y = np.rint(rows[ok, 1:]).astype(int).T
+    near = np.zeros(len(rows), bool)
+    near[ok] = distance[y.clip(0, h-1), x.clip(0, w-1)] <= reach
+    index = np.flatnonzero(near)
+    if len(index) < 14:
+        return rows                      # the checks that follow decide
+    return rows[index[0]:index[-1]+1]
+
+
+def ink_near_path(rows, skeleton, reach=INK_REACH_PX):
+    """Ink within reach of the LED path. Marks far from it (a page edge, a
+    shadow left in the new-ink mask) would set the alignment's scale."""
+    reach = int(round(reach * skeleton.shape[1] / 640.))
+    ok = np.isfinite(rows[:, 1:]).all(axis=1)
+    area = np.zeros(skeleton.shape, np.uint8)
+    for x, y in np.rint(rows[ok, 1:]).astype(int):
+        cv2.circle(area, (int(x), int(y)), reach, 1, -1)
+    kept = skeleton & (area > 0)
+    return kept if kept.sum() >= 8 else skeleton
+
+
 def fuse(led, imu, skeleton, ink, start, stop, ocr=None, layers=None, camera=None, taps=()):
-    rows = writing_pass(led, start, stop, ink.shape[1], taps)
+    rows = near_ink(writing_pass(led, start, stop, ink.shape[1], taps), skeleton)
     if (len(imu) < 2 or imu.shape[1] < 14 or not np.isfinite(imu).all()
             or np.any(np.diff(imu[:,0]) <= 0)):
         raise ValueError('Invalid filtered IMU data')
@@ -153,7 +190,7 @@ def fuse(led, imu, skeleton, ink, start, stop, ocr=None, layers=None, camera=Non
     if gain < .12:
         raise ValueError('Weak gyro to LED velocity fit')
     track = reconstruct(rows, imu, (lag, weights))
-    transform = align(track, skeleton)
+    transform = align(track, ink_near_path(rows, skeleton))
     scales = np.linalg.svd(transform[:,:2], compute_uv=False)
     if scales.min() < .45 or scales.max() > 2. or np.linalg.det(transform[:,:2]) <= 0:
         raise ValueError('Implausible tip calibration scale')

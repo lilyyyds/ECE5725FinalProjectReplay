@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from smart_note.replay.tip_fusion import contacts, fuse, writing_pass
+from smart_note.replay.tip_fusion import contacts, fuse, ink_near_path, near_ink, writing_pass
 from smart_note.replay.led_motion import transfer
 from smart_note.pipeline import load_engine
 from smart_note.session import process
@@ -41,6 +41,18 @@ def test_missing_led_and_uncorrelated_gyro_rejected():
     led[5:25, 1:] = np.nan              # LED seen in only 60 % of the pass
     with pytest.raises(ValueError, match='continuity'):
         writing_pass(led, 0, 1.9, 640)
+
+
+def test_pen_entering_and_leaving_the_view_does_not_count_as_lost_led():
+    t = np.arange(50) * .04
+    led = np.column_stack([t, 200+100*t, 100+30*np.sin(7*t)])
+    led[:12, 1:] = np.nan               # pen still coming in after the first tap
+    led[38:, 1:] = np.nan               # and leaving before the last one: 52 % seen
+    rows = writing_pass(led, 0, 1.9, 640)
+    assert rows[0, 0] == t[12] and rows[-1, 0] == t[37]
+    assert np.isfinite(rows[:, 1:]).all()
+    led[20:26, 1:] = np.nan             # a short gap inside the writing is still kept
+    assert len(writing_pass(led, 0, 1.9, 640)) == 26
 
 
 def test_automatic_offset_and_right_to_left_motion():
@@ -99,3 +111,20 @@ def test_opening_pass_requires_motion_and_visibility():
     track[3,3] = 0
     assert recover_lead(track,xy,state,skeleton,skeleton,gyro)
     assert state.all() and np.allclose(xy[0],points[0])
+
+
+def test_fused_keeps_the_led_near_the_ink_and_aligns_to_ink_near_the_path():
+    skeleton = np.zeros((480, 640), bool)
+    skeleton[200:260, 300] = True                       # the letter
+    skeleton[:, 2] = True                               # a page edge left in the new-ink mask
+    t = np.arange(40) * .04
+    x = np.r_[np.linspace(600, 330, 10), np.full(20, 330.), np.linspace(330, 620, 10)]   # in, write, out
+    y = np.r_[np.linspace(400, 230, 10), np.linspace(200, 260, 20), np.linspace(260, 420, 10)]
+    rows = np.column_stack([t, x, y])
+    rows[15, 1:] = np.nan                               # one lost frame while writing stays
+    kept = near_ink(rows, skeleton)
+    assert 200 <= np.nanmin(kept[:, 2]) and np.nanmax(np.abs(kept[:, 1] - 300)) <= 100
+    assert len(kept) < len(rows) and np.isnan(kept[:, 1]).sum() == 1
+    cloud = ink_near_path(kept, skeleton)
+    assert cloud[200:260, 300].all() and not cloud[:, 2].any()
+    assert near_ink(rows[:5], skeleton) is not None     # too little near the ink: left to the checks
