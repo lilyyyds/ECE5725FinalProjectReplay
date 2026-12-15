@@ -39,8 +39,44 @@ def join_strokes(strokes):
                 if sum(points[-1]) < sum(points[0]):
                     points.reverse()
                 result.append(points)
-    result.sort(key=lambda pts:(min(p[0] for p in pts),min(p[1] for p in pts)))
+    line = text_lines(result)
+    # Reading order: lines top to bottom, then left to right within a line.
+    keys = [(line[i],min(p[0] for p in pts),min(p[1] for p in pts)) for i,pts in enumerate(result)]
+    result = [pts for _,pts in sorted(zip(keys,result),key=lambda pair:pair[0])]
     return [dict(id=i,points=pts) for i,pts in enumerate(result)]
+
+
+def text_lines(paths, min_share=.08):
+    """Line number (0 = top) of each path, split at rows with (almost) no ink.
+
+    Rows are counted over each path's vertical extent, so descenders and
+    ascenders keep their letter on its line. A band with too little ink (an
+    i-dot, a stray mark) joins the nearest real line."""
+    if not paths:
+        return []
+    spans = [(min(p[1] for p in pts),max(p[1] for p in pts)) for pts in paths]
+    weights = [len(pts) for pts in paths]
+    top = min(a for a,_ in spans)
+    rows = np.zeros(max(b for _,b in spans)-top+2)
+    for (a,b),w in zip(spans,weights):
+        rows[a-top:b-top+1] += w/(b-a+1)
+    occupied = rows > .03*rows.max()
+    edges = np.flatnonzero(np.diff(np.r_[0,occupied.astype(int),0]))
+    bands = [(a+top,b+top-1) for a,b in zip(edges[::2],edges[1::2])]
+    center = [(a+b)/2 for a,b in spans]
+    def band(c):
+        return int(np.argmin([0 if a<=c<=b else min(abs(c-a),abs(c-b)) for a,b in bands]))
+    mass = np.zeros(len(bands))
+    for c,w in zip(center,weights):
+        mass[band(c)] += w
+    real = [i for i in range(len(bands)) if mass[i] >= min_share*sum(weights)] or [int(np.argmax(mass))]
+    def line(c):
+        i = band(c)
+        if i in real:
+            return real.index(i)
+        a,b = bands[i]
+        return int(np.argmin([min(abs(c-bands[j][0]),abs(c-bands[j][1])) for j in real]))
+    return [line(c) for c in center]
 
 
 def read_led(folder):
@@ -138,6 +174,10 @@ def estimate_line(led,signals,taps,mask,order_times,observed):
     t,activity = signals
     x,y,w,h = cv2.boundingRect(mask.astype(np.uint8))
     if w < max(40,2*h) or not np.isfinite(observed).any():
+        return None
+    # One left-to-right LED pass describes one line; several lines need their own passes.
+    ys,xs = np.nonzero(mask)
+    if max(text_lines([[(int(a),int(b))] for a,b in zip(xs,ys)])) > 0:
         return None
     # Ignore motion into the writing area before the first possible contact.
     track = led[np.isfinite(led).all(axis=1)]

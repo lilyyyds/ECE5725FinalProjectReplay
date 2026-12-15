@@ -81,3 +81,29 @@ def test_retrack_keeps_live_log_and_frame_clock(tmp_path):
     assert np.allclose(rows[:,0],np.arange(4)*.042)
     assert np.allclose(rows[:,1],60+np.arange(4)*4,atol=2)
     assert (src/'led.csv').read_text()=='original'
+
+
+def test_two_lines_are_ordered_line_by_line_then_left_to_right():
+    from smart_note.replay.handwriting import join_strokes, text_lines
+    def bar(x0, y0, n=12):
+        return dict(points=[[x0 + i, y0] for i in range(n)])
+    def stem(x0, y0, n=20):
+        return dict(points=[[x0, y0 + i] for i in range(n)])
+    # Line 2 (y 60-80) starts further left than the end of line 1 (y 10-30).
+    strokes = [stem(5, 62), stem(70, 10), bar(20, 70), stem(40, 12), stem(10, 10), bar(50, 75)]
+    joined = join_strokes(strokes)
+    first = [min(p[1] for p in s['points']) for s in joined]
+    assert first == sorted(first, key=lambda y: y >= 50)       # all of line 1 first
+    xs = [min(p[0] for p in s['points']) for s in joined]
+    assert xs[:3] == sorted(xs[:3]) and xs[3:] == sorted(xs[3:])
+    # An i-dot above a line stays with that line instead of becoming its own.
+    paths = [s['points'] for s in strokes] + [[[12, 4], [13, 4]]]
+    assert text_lines(paths)[-1] == 0 and max(text_lines(paths)) == 1
+    # Touching lines are not split.
+    assert set(text_lines([s['points'] for s in strokes] + [[[30, y] for y in range(25, 70)]])) == {0}
+
+
+def test_one_pixel_path_does_not_stop_fusion():
+    from smart_note.replay.pen_order import _direction
+    raw = np.zeros((10, 10))
+    assert _direction(np.array([[3, 4]]), raw).tolist() == [[3, 4]]

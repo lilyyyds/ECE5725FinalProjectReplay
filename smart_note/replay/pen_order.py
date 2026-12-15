@@ -36,7 +36,7 @@ def _direction(path, raw):
     if abs(vote) < WEAK_VOTE * .08 * max(1, len(change)) and _horizontal_bar(path) \
             and path[-1, 0] < path[0, 0]:
         path = path[::-1]
-    if np.array_equal(path[0], path[-1]):
+    if len(path) > 2 and np.array_equal(path[0], path[-1]):
         # Begin at the strongest wrap in the measured phase.
         t = _times(path[:-1], raw)
         radius = max(1, len(t)//12)
