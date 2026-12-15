@@ -10,12 +10,31 @@ def _times(points, raw):
     return raw[points[:,1], points[:,0]]
 
 
+WEAK_VOTE = .25   # share of the largest possible timing vote that still counts as a tie
+
+
+def _horizontal_bar(path):
+    """A nearly straight, mostly horizontal open stroke, such as a T or t crossbar."""
+    if len(path) < 12 or np.array_equal(path[0], path[-1]):
+        return False
+    dx, dy = np.abs(path[-1] - path[0])
+    arc = np.linalg.norm(np.diff(path, axis=0), axis=1).sum()
+    return dx > 2 * dy and np.hypot(dx, dy) > .8 * arc
+
+
 def _direction(path, raw):
     """Vote with local timing differences, discounting isolated crossings."""
     times = _times(path, raw)
     step = max(1, len(path)//6)
-    vote = np.clip(times[step:] - times[:-step], -.08, .08).sum()
+    change = np.clip(times[step:] - times[:-step], -.08, .08)
+    vote = change.sum()
     if vote < 0:
+        path = path[::-1]
+    # The pen often hovers across a crossbar before touching down, which makes
+    # the timing vote weak or backward. When timing cannot tell, follow how
+    # Latin script writes straight horizontal bars: left to right.
+    if abs(vote) < WEAK_VOTE * .08 * max(1, len(change)) and _horizontal_bar(path) \
+            and path[-1, 0] < path[0, 0]:
         path = path[::-1]
     if np.array_equal(path[0], path[-1]):
         # Begin at the strongest wrap in the measured phase.

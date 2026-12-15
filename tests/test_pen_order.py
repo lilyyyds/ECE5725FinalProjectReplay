@@ -60,3 +60,23 @@ def test_branch_covered_on_first_visit_without_growing_the_mask():
     times = schedule(sk>0,ink,raw,track,np.ones(101))
     assert np.isinf(times[~ink]).all()
     assert (times[34:37,34:37]<.55).all()
+
+
+def test_weak_timing_on_a_crossbar_defaults_to_left_to_right():
+    from smart_note.replay.pen_order import _direction
+    bar = np.array([[x, 50 + x // 10] for x in range(10, 50)])      # gentle slope, open
+    raw = np.full((100, 100), np.nan)
+    # A hover pass makes the right end look slightly earlier: weak, backward vote.
+    raw[bar[:, 1], bar[:, 0]] = 1 - .0005 * np.arange(len(bar))
+    out = _direction(bar, raw)
+    assert out[0, 0] < out[-1, 0]
+    # Clear timing still wins: a crossbar measured right to left stays that way.
+    raw[bar[:, 1], bar[:, 0]] = 1 - .02 * np.arange(len(bar))
+    out = _direction(bar, raw)
+    assert out[0, 0] > out[-1, 0]
+    # Vertical strokes keep the timing vote, because upstrokes are common in cursive.
+    stem = np.array([[30, y] for y in range(10, 50)])
+    raw[:] = np.nan
+    raw[stem[:, 1], stem[:, 0]] = 1 - .0005 * np.arange(len(stem))
+    out = _direction(stem, raw)
+    assert out[0, 1] > out[-1, 1]
