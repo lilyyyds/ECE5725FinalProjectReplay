@@ -464,7 +464,7 @@ def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
         if sound is not None:
             from .audio_contact import contact_from_sound
             prior = contact_from_sound(t, sound)
-        times, info, _ = trace(t, tip, ink, *brackets, sound=prior)
+        times, info, extra = trace(t, tip, ink, *brackets, sound=prior)
     except (ValueError, OSError, KeyError, IndexError, cv2.error) as exc:
         report['traced'] = dict(error=str(exc))
         return
@@ -479,8 +479,9 @@ def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
         lower[ys, xs] = np.where(np.isfinite(seen['lower']), seen['lower'], -np.inf)
         upper[ys, xs] = np.where(np.isfinite(seen['upper']), seen['upper'], np.inf)
         # Written before the video saw blank paper, or long after it already
-        # saw the ink (the hand passing over it on the way out).
-        wrong = ink & (~np.isfinite(times) | (times < lower - .5) | (times > upper + 1.))
+        # saw the ink (the hand passing over it on the way out), or reached only
+        # while the pen was silent (moving over the page, take 24's "Yeah").
+        wrong = ink & (~np.isfinite(times) | (times < lower - .5) | (times > upper + 1.) | extra['silent'])
         times = np.where(wrong, seen['reveal'], times)
         info['video_replaced_fraction'] = float(wrong.sum() / max(ink.sum(), 1))
     times, _ = fill_nearest(np.where(ink, times, np.inf), ink, 40.)

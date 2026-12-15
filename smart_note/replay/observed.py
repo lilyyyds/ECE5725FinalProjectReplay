@@ -28,6 +28,8 @@ PARAMS = dict(
     occlusion_margin=14.,      # gray levels darker than both references -> occluded
     occlusion_saturation=40,   # HSV saturation above the final photo -> skin or board
     occlusion_grow_px=5,       # dilate occluders so their blurred edges are skipped
+    occluder_min_px=7,         # dark areas narrower than this are ink, not occluders
+    ink_slack_px=2,            # ink may sit this far off its mask (local page squeeze)
     min_contrast=6.,           # ink pixels with weaker before/after contrast are not scored
     ink_score=.62,             # score above this is inked
     blank_score=.30,           # score below this is blank paper
@@ -139,7 +141,10 @@ def register_frames(frames, after, new_ink, min_cc=.85, min_texture=300, border=
 
 
 def saturation_reference(frames, step=3, scale=2):
-    """Per-pixel temporal median saturation: paper and ink, since hands pass by.
+    """Per-pixel saturation of the bare page (paper and ink): a low percentile
+    over time, not the median, because a hand resting on one part of the page
+    for most of the take would otherwise become the reference there (take 23:
+    the right side, where skin then never stood out as an occluder).
 
     The saved page photos are grayscale, so the color reference comes from the
     video. Saturation is smooth, so a half-size stack keeps memory small."""
@@ -149,7 +154,8 @@ def saturation_reference(frames, step=3, scale=2):
     for k, i in enumerate(picks):
         # Copy the small slice so the full-size HSV image can be freed at once.
         sats[k] = cv2.cvtColor(frames[i][::scale, ::scale], cv2.COLOR_BGR2HSV)[..., 1]
-    small = np.median(sats, axis=0).astype(np.uint8)
+    low = len(picks) // 10                     # 10th percentile, in place of uint8
+    small = np.partition(sats, low, axis=0)[low]
     return cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR).astype(np.int16)
 
 
@@ -167,6 +173,11 @@ def normalize(frame_bgr, before, after, ink, params=PARAMS):
     paper = ~ink
     gray /= exposure_gain(gray, after, paper)
     occluded = gray < lo - params['occlusion_margin']
+    # Hands, pen and IMU board are wide; ink is thin. Fresh ink reads darker than
+    # the dry ink of the reference (take 23: 78 against 102), and ink a pixel or
+    # two off its mask lands on paper: neither may hide the stroke it belongs to.
+    k = params['occluder_min_px']
+    occluded = cv2.morphologyEx(occluded.astype(np.uint8), cv2.MORPH_OPEN, np.ones((k, k), np.uint8)) > 0
     if frame_bgr.ndim == 3:
         sat = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2HSV)[..., 1].astype(np.int16)
         occluded |= sat > params['_after_sat'] + params['occlusion_saturation']
@@ -183,14 +194,22 @@ def normalize(frame_bgr, before, after, ink, params=PARAMS):
 
 def ink_states(frames, before, after, mask, params=PARAMS):
     """Per frame and ink pixel: 1 inked, 0 blank, -1 unknown. Also per-frame occlusion."""
-    contrast = before - after
-    scored = mask & (contrast >= params['min_contrast'])
+    # The page is registered as one piece, but under a resting hand part of it
+    # can be squeezed by 2-3 px (take 23: the right side, while the left was
+    # still in place), which moves thin ink off its mask. So each pixel reads
+    # the darkest value within `ink_slack_px` - in the frame and, to compare
+    # like with like, in both references.
+    r = params['ink_slack_px']
+    near = np.ones((2 * r + 1, 2 * r + 1), np.uint8)
+    before_n, after_n = cv2.erode(before, near), cv2.erode(after, near)
+    contrast = before_n - after_n
+    scored = mask & (before - after >= params['min_contrast']) & (contrast >= params['min_contrast'])
     ys, xs = np.nonzero(mask)
-    weight = scored.astype(np.float32)
     states = np.full((len(frames), len(ys)), -1, np.int8)
     for i in range(len(frames)):
         gray, occ = normalize(frames[i], before, after, mask, params)
-        score = np.where(scored & ~occ, (before - gray) / np.maximum(contrast, 1), 0).astype(np.float32)
+        gray = cv2.erode(gray, near)      # occluders are grown by more than r, so none leaks in
+        score = np.where(scored & ~occ, (before_n - gray) / np.maximum(contrast, 1), 0).astype(np.float32)
         w = (scored & ~occ).astype(np.float32)
         # Patch average inside the mask suppresses blur and sensor noise.
         num = cv2.boxFilter(score * w, -1, (5, 5), normalize=False)
@@ -672,14 +691,20 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
         report['imu_check'] = imu_agreement(measured[::max(1, measured.size // 2000)], activity,
                                             (float(np.percentile(measured, 2)), float(np.percentile(measured, 98))))
     if out is not None:
+        # Built beside the old result and swapped in, so a rerun (the background
+        # video pass after an interrupted one) replaces it instead of failing.
         out = Path(out)
         import shutil
-        shutil.copytree(src, out)
+        new = out.with_name(out.name + '.new')
+        shutil.rmtree(new, ignore_errors=True)
+        shutil.copytree(src, new)
         playback, duration = compress_pauses(reveal, mask)
         report['playback_s'] = duration
-        np.savez_compressed(out / 'video_timing.npz', reveal_times=playback, duration=duration,
+        np.savez_compressed(new / 'video_timing.npz', reveal_times=playback, duration=duration,
                             observed_times=np.where(mask, reveal, np.inf))
-        (out / 'video_timing.json').write_text(json.dumps(report, indent=2))
+        (new / 'video_timing.json').write_text(json.dumps(report, indent=2))
+        shutil.rmtree(out, ignore_errors=True)
+        new.rename(out)
     tip_t = None if tip is None else led[np.isfinite(led[:, 1]), 0]
     return reveal, report, dict(t=t, lower=lower, upper=upper, xy=xy, source=source, tip=tip,
                                 tip_t=tip_t, mask=mask, led=camera_led)

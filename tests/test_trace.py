@@ -132,3 +132,18 @@ def test_a_silent_pass_over_later_ink_does_not_time_it():
     sound = np.where(heard, .85, np.nan)            # short silences carry no contact evidence
     times, info, _ = trace(t, _measured(t, xy, 4), mask, sound=sound)
     assert np.nanmin(np.where(b, times, np.nan)) > np.nanmedian(np.where(a, times, np.nan)), info
+
+
+def test_ink_reached_only_while_silent_is_marked_for_the_video():
+    # The silent pass covers all of B but writing reaches only its left half,
+    # so the right half has no heard time: it is flagged, the rest is not.
+    mask, t, xy, heard, a, b = _hover_then_write(260)
+    keep = ~(heard & (xy[:, 1] > 120) & (xy[:, 0] > 150))
+    t, xy, heard = t[keep], xy[keep], heard[keep]
+    sound = np.where(heard, .85, np.nan)
+    times, info, extra = trace(t, _measured(t, xy, 5), mask, sound=sound)
+    silent = extra['silent']
+    assert silent[b & (np.arange(mask.shape[1])[None, :] > 200)].mean() > .8
+    assert not silent[a].any() and not silent[b & (np.arange(mask.shape[1])[None, :] < 130)].any()
+    times, info, extra = trace(t, _measured(t, xy, 5), mask)      # no microphone: nothing to flag
+    assert not extra['silent'].any()

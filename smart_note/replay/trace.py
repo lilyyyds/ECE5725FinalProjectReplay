@@ -209,7 +209,8 @@ def decode(t, tip, coords, idx, dist, lower=None, upper=None, contact=None, para
 
 
 SIMILAR = 1.2    # runs within 20% of each other count as equally good
-SILENT_RUN = .1  # with the microphone, runs heard less than this are only a fallback
+FITS_S = 1.     # a silent pass's time must lie this close to the heard ink around it
+SILENT_RUN = .35  # with the microphone, runs heard less than this are only a fallback (take 24: sweeps .13-.29, writing mostly > .5)
 
 
 def visit_times(t, state, adjacent, radius, sound=None):
@@ -260,22 +261,40 @@ def visit_times(t, state, adjacent, radius, sound=None):
     return best[False][1], best[True][1]
 
 
-def spread(first, adjacent, steps):
-    """Centreline the path never reached keeps the time of its nearest reached
-    neighbour along the line (in place)."""
-    for _ in range(steps):
-        missing = np.flatnonzero(~np.isfinite(first))
-        if not len(missing):
-            break
-        changed = False
-        for i in missing:
-            near = [first[j] for j, _ in adjacent[i] if np.isfinite(first[j])]
-            if near:
-                first[i] = min(near) + 1e-3
-                changed = True
-        if not changed:
-            break
+def spread(first, adjacent, steps=None):
+    """Untimed centreline takes the time of the nearest timed pixel along the
+    line, at most `steps` pixels away (None: any distance). In place."""
+    from collections import deque
+    hops = np.where(np.isfinite(first), 0, -1)
+    queue = deque(np.flatnonzero(hops == 0))
+    while queue:
+        i = queue.popleft()
+        if steps is not None and hops[i] >= steps:
+            continue
+        for j, _ in adjacent[i]:
+            if hops[j] < 0:
+                hops[j] = hops[i] + 1
+                first[j] = first[i] + 1e-3
+                queue.append(j)
     return first
+
+
+def components(inside, adjacent):
+    """Connected groups of centreline pixels where `inside` is set."""
+    seen = ~inside.copy()
+    for start in np.flatnonzero(inside):
+        if seen[start]:
+            continue
+        seen[start] = True
+        part, stack = [start], [start]
+        while stack:
+            i = stack.pop()
+            for j, _ in adjacent[i]:
+                if not seen[j]:
+                    seen[j] = True
+                    part.append(j)
+                    stack.append(j)
+        yield np.array(part)
 
 
 def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PARAMS, sound=None):
@@ -321,12 +340,32 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
     state = decode(t, fixed, coords, idx, dist, lo, up, contact, params, scale)
     first, fallback = visit_times(t, state, adjacent, params['radius_px'] * scale, sound)
     visited = np.isfinite(first) | np.isfinite(fallback)
+    # Ink the path missed takes the time of the heard ink it continues along the
+    # line (take 24: the middle of the m in "me"). Lines joined to no heard ink
+    # keep a silent pass's time only where it lies within FITS_S of the nearest
+    # heard ink: the light e of "Yeah", written between its Y and a, does; ink
+    # grazed while moving on (the h of "Yeah" 4 s early, part of the m in "me"
+    # 7 s late) does not and is left to the image fill. Ink farther than two
+    # sample steps from heard ink is marked `silent`, for the video to time.
     steps = int(2 * params['radius_px'] * scale)
-    spread(first, adjacent, steps)
-    alone = ~np.isfinite(first) & np.isfinite(fallback)
-    first[alone] = fallback[alone]
-    spread(first, adjacent, steps)
+    near = spread(first.copy(), adjacent, steps)
+    spread(first, adjacent)
+    heard_px = np.isfinite(first)
+    hx, hy = coords[heard_px, 0].astype(int), coords[heard_px, 1].astype(int)
+    for part in components(~heard_px, adjacent):
+        fb = fallback[part]
+        if not np.isfinite(fb).any():
+            continue
+        if heard_px.any():
+            canvas = np.full(mask.shape, 255, np.uint8)
+            canvas[coords[part, 1].astype(int), coords[part, 0].astype(int)] = 0
+            gap = cv2.distanceTransform(canvas, cv2.DIST_L2, cv2.DIST_MASK_PRECISE)[hy, hx]
+            around = first[heard_px][gap <= gap.min() + params['radius_px'] * scale / 3]
+            fb = np.where((fb >= around.min() - FITS_S) & (fb <= around.max() + FITS_S), fb, np.inf)
+        first[part] = fb
+    spread(first, adjacent)
     timed = np.isfinite(first)
+    silent = ~np.isfinite(near) if sound is not None else np.zeros(len(first), bool)
     canvas = np.ones(mask.shape, np.uint8)
     cx, cy = coords[timed, 0].astype(int), coords[timed, 1].astype(int)
     canvas[cy, cx] = 0
@@ -336,6 +375,13 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
     lookup = np.full(labels.max() + 1, np.inf)
     lookup[labels[cy, cx]] = first[timed]
     times = np.where(mask, lookup[labels], np.inf)
+    # Every centreline pixel, timed or not, says whether ink near it is silent.
+    canvas = np.ones(mask.shape, np.uint8)
+    ax, ay = coords[:, 0].astype(int), coords[:, 1].astype(int)
+    canvas[ay, ax] = 0
+    _, nearest = cv2.distanceTransformWithLabels(canvas, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    quiet = np.zeros(nearest.max() + 1, bool)
+    quiet[nearest[ay, ax]] = silent
     lifts = int(np.sum((state[1:] < 0) & (state[:-1] >= 0)))
     info = dict(method='traced_path', samples=int(len(t)), centreline_px=int(len(coords)),
                 reached_fraction=float(visited.mean()), timed_fraction=float(timed.mean()),
@@ -343,7 +389,8 @@ def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PA
                 sound_heard_fraction=None if sound is None else float(np.mean(np.nan_to_num(sound) >= .5)),
                 offset_correction_px=float(np.median(np.linalg.norm(fixed - tip, axis=1))),
                 start_s=float(np.min(first[timed])), end_s=float(np.max(first[timed])))
-    return times, info, dict(state=state, coords=coords, tip=fixed, t=t)
+    # Ink no heard pass came near: the caller prefers the video's time for it.
+    return times, info, dict(state=state, coords=coords, tip=fixed, t=t, silent=mask & quiet[nearest])
 
 
 def global_offset(points, mask, search_px=130):

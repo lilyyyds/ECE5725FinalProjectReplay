@@ -5,7 +5,7 @@ import numpy as np
 import cv2
 from smart_note.replay.observed import (PARAMS, along_strokes, brackets, compress_pauses, exposure_gain,
                                         imu_agreement, ink_states, paced_times, register_frames,
-                                        warp_to_final)
+                                        saturation_reference, warp_to_final)
 
 H, W, PAPER, INK = 120, 200, 200., 175.
 
@@ -199,3 +199,76 @@ def test_observed_is_off_unless_requested(tmp_path):
     assert not (tmp_path/'fast'/'observed').exists() and 'observed' not in report
     report = process(tmp_path/'demo'/'capture', tmp_path/'full', ocr='off', observed=True)
     assert (tmp_path/'full'/'observed'/'video_timing.npz').exists() and 'observed' in report
+
+
+def test_the_video_pass_can_run_again_over_an_old_result(tmp_path):
+    # An interrupted background pass leaves an observed folder behind; the next
+    # pass must replace it, not fail with "File exists".
+    from smart_note.replay.observed import observed_timing
+    from smart_note.session import process
+    from smart_note.tracking.demo import make_ink_demo
+    make_ink_demo(tmp_path/'demo')
+    session, out = tmp_path/'demo'/'capture', tmp_path/'results'
+    process(session, out, ocr='off', observed=True)
+    (out/'observed'/'stale.txt').write_text('left by an interrupted pass')
+    observed_timing(session, out, out/'observed')
+    assert (out/'observed'/'video_timing.npz').exists() and not (out/'observed'/'stale.txt').exists()
+
+
+def _thin_page(ink_value, dy=0):
+    """A 2 px stroke on paper, drawn `dy` px off its place in the final photo."""
+    img = np.full((H, W), PAPER, np.float32)
+    img[70 + dy:72 + dy, 40:160] = ink_value
+    return cv2.cvtColor(img.astype(np.uint8), cv2.COLOR_GRAY2BGR)
+
+
+def test_fresh_dark_ink_slightly_off_its_mask_is_read_as_ink():
+    # Take 23: right after writing, the gel ink read 78 against 102 in the dry
+    # final frames, and the page under the resting hand was squeezed 2 px. Both
+    # once made the stroke look like an occluder, so it stayed unseen until the
+    # hand left 14 s later.
+    mask = np.zeros((H, W), bool)
+    mask[70:72, 40:160] = True
+    before = np.full((H, W), PAPER, np.float32)
+    after = np.where(mask, 100., PAPER).astype(np.float32)
+    params = dict(PARAMS, _after_sat=np.zeros((H, W), np.int16))
+    for frame in (_thin_page(60.), _thin_page(100., dy=2), _thin_page(60., dy=-2)):
+        states, _, _ = ink_states([frame], before, after, mask, params)
+        assert (states == 1).mean() > .9
+    blank = _thin_page(PAPER)
+    states, _, _ = ink_states([blank], before, after, mask, params)
+    assert (states == 0).mean() > .9
+
+
+def test_a_wide_dark_object_is_still_an_occluder():
+    mask = np.zeros((H, W), bool)
+    mask[70:72, 40:160] = True
+    before = np.full((H, W), PAPER, np.float32)
+    after = np.where(mask, 100., PAPER).astype(np.float32)
+    frame = np.full((H, W), PAPER, np.float32)
+    frame[55:95, 60:110] = 40.                      # pen body over a blank part of the stroke
+    params = dict(PARAMS, _after_sat=np.zeros((H, W), np.int16))
+    states, (ys, xs), _ = ink_states([cv2.cvtColor(frame.astype(np.uint8), cv2.COLOR_GRAY2BGR)],
+                                     before, after, mask, params)
+    under = (xs >= 60) & (xs < 110)
+    assert (states[0, under] == -1).all()
+    assert (states[0, (xs < 50) | (xs > 125)] == 0).all()
+
+
+def test_a_hand_resting_most_of_the_take_is_still_an_occluder():
+    # Take 23: the hand lay on the right of the page in most frames, so the
+    # median saturation there was skin, and the hand was read as page. Skin as
+    # bright as the paper is caught only by its colour.
+    paper = np.full((H, W, 3), (200, 190, 205), np.uint8)
+    hand = paper.copy()
+    hand[:, 100:] = (150, 200, 245)                 # bright skin (BGR), right half
+    frames = [hand] * 7 + [paper] * 3
+    ref = saturation_reference(frames, step=1)
+    mask = np.zeros((H, W), bool)
+    mask[70:72, 40:160] = True
+    before = np.full((H, W), 200., np.float32)
+    after = np.where(mask, 100., 200.).astype(np.float32)
+    params = dict(PARAMS, _after_sat=ref)
+    states, (ys, xs), _ = ink_states([hand], before, after, mask, params)
+    assert (states[0, xs > 110] == -1).all()        # unknown under the hand, never ink
+    assert (states[0, xs < 90] == 0).all()

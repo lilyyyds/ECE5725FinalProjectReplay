@@ -290,11 +290,16 @@ median ignores it (44% sounding, the move silent at 1-5 dB, writing 34-57 dB).
 Each ink pixel is timed from the pen path that wrote it, not simply the
 first pass over it: the path is cut into runs on the ink, a pixel takes its
 time from the run that covers the most ink (runs where the pen was heard
-count double; runs within 20% count as equal and the earlier wins), and
-runs in which the pen was never heard are used only for ink no heard run
-reaches. Moving the pen to the next word or line can pass over ink written
-later (the tops of "my", the h of "Yeah" in take 24); such passes are short
-and silent. Speech falls into the same band (s, sh): do not talk
+count double; runs within 20% count as equal and the earlier wins).
+Moving the pen to the next word or line can pass over ink written later (the
+tops of "my", the h of "Yeah" and part of the m in "me" in take 24); such
+passes are short and mostly silent. Runs heard less than 35% of the time are
+therefore used only for ink no heard run reaches, and only where their time
+lies within 1 s of the nearest heard ink (the light e of "Yeah" passes, the h
+grazed 4 s early does not); other missed ink takes the time of its heard
+neighbours along the line. Ink no heard run came near is marked, and when the
+video has been processed Traced takes the video's time for it instead.
+Speech falls into the same band (s, sh): do not talk
 while recording. `quality.json` reports the audio under `audio`, and the
 Traced line in the mode list shows `+ mic` when the pen was heard.
 
@@ -334,6 +339,17 @@ whose video was kept:
 ```bash
 python -m smart_note observed-replay data/writing_000009
 ```
+
+What counts as hidden: pixels darker than both reference images, or more
+saturated than the bare page (skin), grown by 5 px. Fresh ink reads darker
+than the dry ink of the reference (take 23: 78 against 102), so dark areas
+narrower than 7 px are ink, not an occluder; hands, the pen and the board
+are wider. A resting hand also squeezes the paper by 2-3 px locally, so ink
+may sit up to 2 px off its mask. The saturation reference is a low
+percentile over the take, not the median: in take 23 the hand rested on the
+right of the page for most of the take, and the median there was skin, which
+let the hand pass as page and put the k of "know" at 40 s instead of 26 s.
+Running the video pass again replaces the old `results/observed` folder.
 
 Check `observed.registered_fraction` in `quality.json`. Paper tracking works
 best when the page already holds some older writing. On a blank page, tape the
