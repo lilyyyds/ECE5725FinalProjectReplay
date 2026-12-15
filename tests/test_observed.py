@@ -1,4 +1,6 @@
 """Observed mode: registered video ink timing under exposure change, occlusion and paper drift."""
+import json
+import pytest
 import numpy as np
 import cv2
 from smart_note.replay.observed import (PARAMS, along_strokes, brackets, compress_pauses, exposure_gain,
@@ -94,8 +96,8 @@ def test_mode_list_puts_imu_fusion_up_front_and_selects_by_touch_and_buttons(tmp
     monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report: seen.append(name) or real(name, report))
     rows = pitft_ui.menu_rects(3, 320, 176)
     batches = iter([[tap(50, 190)], [tap(*rows[1].center)],         # touch: open list, pick 2nd
-                    [pin(27)], [pin(27)], [pin(22)],                # buttons: open, move, pick
-                    [tap(260, 190)]])
+                    [pin(23)], [pin(23)], [pin(27)], [pin(22)],     # keys: open, down, up, OK
+                    [pin(17)]])                                     # 17 always exits
     monkeypatch.setattr(pygame.event, 'get', lambda: next(batches))
     pitft_ui.run(comparison=results)
     listed = list(dict.fromkeys(seen))
@@ -103,6 +105,33 @@ def test_mode_list_puts_imu_fusion_up_front_and_selects_by_touch_and_buttons(tmp
     if 'fused' in listed:
         assert listed.index('fused') < listed.index('photo')
     assert not pygame.get_init()
+
+
+def test_side_keys_move_through_the_mode_list_and_exit(tmp_path, monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import pygame
+    from smart_note import pipeline
+    from smart_note.replay import pitft_ui
+    from smart_note.session import process
+    from smart_note.tracking.demo import make_ink_demo
+    make_ink_demo(tmp_path/'demo')
+    results = tmp_path/'results'
+    process(tmp_path/'demo'/'capture', results, ocr='off')
+    loaded = []
+    real = pipeline.load_engine
+    monkeypatch.setattr(pipeline, 'load_engine', lambda folder, *a, **k: loaded.append(folder.name) or real(folder, *a, **k))
+    pin = lambda p: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)
+    batches = iter([[pin(27)], [pin(23)], [pin(23)], [pin(23)], [pin(27)], [pin(22)], [], [pin(17)]])
+    monkeypatch.setattr(pygame.event, 'get', lambda: next(batches))
+    pitft_ui.run(comparison=results)
+    report = json.loads((results/'quality.json').read_text())
+    replays = [m for m in pitft_ui.REPLAY_MODES if (results/m/'strokes.json').exists()]
+    assert loaded[0] == report['preferred_mode']
+    # Opened at the current mode, moved down twice net, picked: a different mode loaded.
+    assert len(loaded) >= 1 and set(loaded) <= set(replays)
+    rects = pitft_ui.menu_rects(6, 320, 176)
+    assert len({r.left for r in rects}) == 2 and min(r.height for r in rects) >= 34
 
 
 def test_imu_paces_ink_toward_moments_of_motion():

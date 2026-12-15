@@ -576,13 +576,22 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
             session.meta['led_tracker'] = 'halo_v2'
         session._metadata()
         if sensor is not None:
+            def reopen():
+                nonlocal sensor
+                try:
+                    sensor.close()
+                except Exception:
+                    pass
+                sensor = ISM330Reader(address)
+                return sensor.read
+
             def record_sensor():
                 try:
                     imu_result.update(record_session(sensor.read,Path(folder)/'imu',stop=stop.is_set,
                                                      origin_ns=origin,session_id=session_id,
                                                      hold_required=guided,calibration=cal_state.get('bias'),
                                                      on_hold=imu_result.update,filter_preset=filter_preset,
-                                                     complementary=complementary))
+                                                     complementary=complementary,reopen=reopen))
                 except Exception as exc:
                     imu_result.update(status='error',error=str(exc))
                 finally:

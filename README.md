@@ -277,6 +277,19 @@ GPIO if startup reports access errors. These options apply to Studio including
 its comparison player. The separate legacy record-video command keeps its
 original immediate recording and manual annotation behavior.
 
+
+Replay mode list (after processing or with `--open`). The side keys, top to
+bottom 27, 23, 22, 17, work as up, down, OK and exit:
+
+| Key | List closed | List open |
+|---|---|---|
+| 27 | open the list | move up |
+| 23 | open the list | move down |
+| 22 | replay from the start | choose the highlighted mode |
+| 17 | exit | exit |
+
+On the touch screen the list is drawn as large tiles in two columns.
+
 ### Session numbering and OCR
 
 Studio creates `data/writing_000001`, `data/writing_000002` and so on.

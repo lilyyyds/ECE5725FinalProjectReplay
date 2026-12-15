@@ -177,12 +177,16 @@ def hold_reference(t, values, cal):
     return grav, bias
 
 
+MAX_GAP_S = .3
+
+
 def reconstruct(t, values, cal, preset='current', complementary=True):
     """Offline analysis at uniform spacing, returned on the camera session clock."""
     if len(t)<2 or not np.isfinite(values).all() or not np.isfinite(t).all():
         raise ValueError('Invalid IMU data')
     dt = np.diff(t)
-    if dt.min() <= 0 or dt.max() > .05:
+    # Short gaps (a reconnected sensor) are interpolated on the uniform grid below.
+    if dt.min() <= 0 or dt.max() > MAX_GAP_S:
         raise ValueError('IMU gap or invalid sample interval')
     grav,bias = hold_reference(t,values,cal)
     if t[-1] < 1.2:
@@ -237,6 +241,6 @@ def reconstruct(t, values, cal, preset='current', complementary=True):
                 velocity=restore(velocity),position=restore(position),pen=pen[idx],active=active[idx])
     info = dict(bias_source='table' if cal else 'hold',gyro_bias_rad_s=bias.tolist(),
                 gravity_m_s2=grav.tolist(),lowpass_hz=low,highpass_hz=high,tilt_gain=gain,
-                tap_times_s=grid[taps].tolist(),sampling_hz=float(fs),
+                tap_times_s=grid[taps].tolist(),sampling_hz=float(fs),max_gap_s=float(dt.max()),
                 warning='Relative IMU trajectory and contact candidates only. Heading and drift are uncorrected by vision.')
     return data,info

@@ -46,7 +46,8 @@ def test_tilt_with_bias_and_gaps():
     assert info['bias_source'] == 'hold'
     assert np.max(np.abs(data['linear'])) < .06
     with pytest.raises(ValueError,match='gap'):
-        reconstruct(t[::10],raw[::10],None)
+        gap = (t < 2.) | (t > 2.4)                  # longer than a reconnect leaves
+        reconstruct(t[gap],raw[gap],None)
 
 
 def test_cal_pin_and_touch(monkeypatch):

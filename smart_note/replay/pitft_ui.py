@@ -44,12 +44,20 @@ def menu_text(name, report):
     return f'{MENU_SHORT[name]}{star}  -  {detail}'
 
 
-def menu_rects(count, width, bottom, top=26, max_h=26):
-    """Selection list over the replay area; the button rows below stay usable."""
+MENU_KEYS = '27 up | 23 down | 22 OK | 17 exit'
+
+
+def menu_rects(count, width, bottom, top=26, max_h=60):
+    """Large tiles over the replay area, two columns when there are more than three
+    modes, so a finger hits them; the button rows below stay usable."""
     import pygame
-    step = max(16, min(max_h, (bottom - 6 - top) // max(count, 1)))
-    left = 6
-    return [pygame.Rect(left, top + i*step, width - 2*left, step - 2) for i in range(count)]
+    columns = 2 if count > 3 else 1
+    rows = -(-count // columns)
+    step = max(24, min(max_h, (bottom - 6 - top) // max(rows, 1)))
+    gap, left = 6, 6
+    tile = (width - 2*left - (columns-1)*gap) // columns
+    return [pygame.Rect(left + (i % columns)*(tile+gap), top + (i // columns)*step, tile, step - gap)
+            for i in range(count)]
 
 
 def start_comparison(engine):
@@ -212,17 +220,22 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 if event.type == pygame.QUIT:
                     running = False
                 elif event.type == pygame.KEYDOWN:
-                    if comparison and menu_open and hasattr(event,'pin'):
-                        # Buttons only: 27 moves down the list, 17 or 22 picks, 23 closes.
-                        if event.pin == 27:
+                    if comparison and hasattr(event,'pin'):
+                        # Side keys, top to bottom 27, 23, 22, 17: up, down, OK, exit.
+                        # With the list closed, up or down opens it and OK replays.
+                        if event.pin == 17:
+                            running = False
+                        elif not menu_open and event.pin in (27, 23):
+                            menu_open, highlight = True, selected
+                        elif not menu_open and event.pin == 22:
+                            action = 4
+                        elif event.pin == 27:
+                            highlight = (highlight-1) % len(modes)
+                        elif event.pin == 23:
                             highlight = (highlight+1) % len(modes)
-                        elif event.pin in (17, 22):
+                        elif event.pin == 22:
                             menu_open = False
                             choose(highlight)
-                        else:
-                            menu_open = False
-                    elif comparison and hasattr(event,'pin'):
-                        action = {17:3, 22:4, 23:2, 27:0}[event.pin]
                     elif comparison and pygame.K_1 <= event.key < pygame.K_1+len(modes):
                         menu_open = False
                         choose(event.key-pygame.K_1)
@@ -330,7 +343,9 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 rendered = font.render(labels[i], True, (255, 255, 255))
                 screen.blit(rendered, rendered.get_rect(center=rect.center))
             if comparison and menu_open:
-                pygame.draw.rect(screen, (12, 16, 22), (0, 22, width, controls_y - 22))
+                pygame.draw.rect(screen, (12, 16, 22), (0, 0, width, controls_y))
+                screen.blit(font.render(MENU_KEYS, True, (235, 240, 245)), (5, 5))
+                title = pygame.font.Font(None, 24)
                 for i, rect in enumerate(menu_rects(len(modes), width, controls_y)):
                     if i == highlight:
                         fill = (76, 185, 160)
@@ -338,9 +353,18 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                         fill = (47, 91, 112)
                     else:
                         fill = (34, 42, 54)
-                    pygame.draw.rect(screen, fill, rect, border_radius=4)
-                    text = font.render(menu_text(modes[i], report), True, (255, 255, 255))
-                    screen.blit(text, text.get_rect(midleft=(rect.left + 8, rect.centery)))
+                    pygame.draw.rect(screen, fill, rect, border_radius=6)
+                    if i == highlight:
+                        pygame.draw.rect(screen, (255, 255, 255), rect, 2, border_radius=6)
+                    name, _, detail = menu_text(modes[i], report).partition('  -  ')
+                    lines = [(title, name), (font, detail)] if rect.height >= 34 else [(font, name)]
+                    y = rect.centery - sum(f.get_linesize() for f, _ in lines) // 2
+                    for face, line in lines:
+                        text = face.render(line, True, (255, 255, 255))
+                        if text.get_width() > rect.width - 10:
+                            text = pygame.transform.smoothscale(text, (rect.width - 10, text.get_height()))
+                        screen.blit(text, (rect.left + 6, y))
+                        y += face.get_linesize()
             pygame.display.flip()
     finally:
         stop.set()

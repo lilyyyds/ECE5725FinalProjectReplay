@@ -44,6 +44,23 @@ def test_record_skips_a_single_failed_read(tmp_path):
     assert np.diff(rows[:, 0]).max() <= 30_000_000
 
 
+def test_record_reopens_a_stuck_sensor(tmp_path):
+    clock = Clock()
+    state = dict(calls=0, broken=True)
+    def read():
+        state['calls'] += 1
+        if 5 <= state['calls'] and state['broken']:
+            raise OSError('[Errno 5] Input/output error')
+        return (0, 0, 9.81, 0, 0, 0)
+    def reopen():
+        state['broken'] = False
+        return read
+    meta = record_session(read, tmp_path / 'sample', seconds=.3, hz=100, clock=clock.clock,
+                          sleep=clock.sleep, reopen=reopen)
+    assert meta['status'] == 'completed' and meta['reopened'] == 1
+    assert meta['read_errors'] == 4
+
+
 def test_record_rejects_invalid_rate(tmp_path):
     with pytest.raises(ValueError):
         record_session(lambda: (), tmp_path / 'sample', hz=float('nan'))

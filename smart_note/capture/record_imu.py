@@ -10,12 +10,13 @@ import time
 # A flexing cable can make one I2C read fail. Skip up to this many in a row
 # (at 100 Hz the gap stays within the 50 ms that processing accepts).
 READ_RETRIES = 3
+REOPENS = 5            # then reconnect the sensor, at most this many times per take
 
 
 def record_session(read, folder, hz=100., seconds=0., stop=None, label='', session_id='',
                    clock=time.monotonic_ns, sleep=time.sleep, origin_ns=None, ready=None,
                    hold_required=False, calibration=None, on_hold=None,
-                   filter_preset='current', complementary=True):
+                   filter_preset='current', complementary=True, reopen=None):
     if not math.isfinite(hz) or not 1 <= hz <= 104:
         raise ValueError('Polling rate must be between 1 and 104 Hz')
     if not math.isfinite(seconds) or seconds < 0:
@@ -59,8 +60,18 @@ def record_session(read, folder, hz=100., seconds=0., stop=None, label='', sessi
                     failures += 1
                     meta['read_errors'] = meta.get('read_errors', 0) + 1
                     if failures > READ_RETRIES:
-                        meta.update(status='sensor_error', error=str(exc))
-                        break
+                        if reopen is None or meta.get('reopened', 0) >= REOPENS:
+                            meta.update(status='sensor_error', error=str(exc))
+                            break
+                        # A stuck bus often recovers once the sensor is opened again.
+                        try:
+                            read = reopen()
+                        except Exception as again:
+                            meta.update(status='sensor_error', error=f'{exc}; reopen failed: {again}')
+                            break
+                        meta['reopened'] = meta.get('reopened', 0) + 1
+                        meta['last_read_error'] = str(exc)
+                        failures = 0
                     deadline += round(1e9 / hz)
                     current = clock()
                     if deadline < current:
