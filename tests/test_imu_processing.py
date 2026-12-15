@@ -46,7 +46,7 @@ def test_tilt_with_bias_and_gaps():
     assert info['bias_source'] == 'hold'
     assert np.max(np.abs(data['linear'])) < .06
     with pytest.raises(ValueError,match='gap'):
-        gap = (t < 2.) | (t > 2.4)                  # longer than a reconnect leaves
+        gap = (t < 1.2) | (t > 2.6)                 # longer than one failed read (1 s I2C timeout)
         reconstruct(t[gap],raw[gap],None)
 
 

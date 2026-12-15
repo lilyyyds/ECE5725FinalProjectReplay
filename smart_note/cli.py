@@ -172,8 +172,10 @@ def parser():
     for command in (studio,process):
         command.add_argument('--ocr', choices=('auto','on','off'),default='auto',
                              help='Read a handwritten line using RapidOCR when installed')
-        command.add_argument('--observed', action='store_true',
-                             help='Also build the Observed mode from the video (accurate but slow on a Pi)')
+        # Studio builds Observed by default: its video brackets keep Traced honest
+        # where the LED is hidden. --no-observed saves a few minutes per take on a Pi.
+        command.add_argument('--observed', action=argparse.BooleanOptionalAction, default=command is studio,
+                             help='Build the Observed mode from the video (slow on a Pi; Studio default on)')
     led_mode = process.add_mutually_exclusive_group()
     led_mode.add_argument('--no-led',action='store_true',help='Ignore the LED log for an IMU-only comparison')
     led_mode.add_argument('--retrack-led',action='store_true',help='Detect the LED again from saved video')

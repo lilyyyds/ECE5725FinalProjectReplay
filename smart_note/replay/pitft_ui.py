@@ -26,9 +26,9 @@ def focus_view(engine, frame, paper=False):
     return view if paper else np.clip(255 - (255-view.astype(np.int16))*3,0,255).astype(np.uint8)
 
 
-REPLAY_MODES = ('observed', 'fused', 'image', 'video', 'estimated')
+REPLAY_MODES = ('traced', 'observed', 'fused', 'image', 'video', 'estimated')
 # Short names for the mode button, which shows the current choice.
-MENU_SHORT = dict(observed='Observed', fused='Fused', photo='Photo', ocr='Text',
+MENU_SHORT = dict(traced='Traced', observed='Observed', fused='Fused', photo='Photo', ocr='Text',
                   image='Image', video='Video', estimated='Estimated')
 
 
@@ -36,7 +36,10 @@ def menu_text(name, report):
     """One line per mode in the selection list: what it shows and which sensors it uses."""
     method = report.get('fusion', {}).get('method')
     imu = report.get('observed', {}).get('imu_used')
-    detail = dict(observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
+    traced = report.get('traced', {})
+    detail = dict(traced=('LED + IMU' if traced.get('tip_source') == 'led_gyro' else 'LED')
+                  + (' + video' if report.get('observed', {}).get('frames') else '') + ', pen path',
+                  observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
                   image='order guessed from photo', video='old video timing',
                   estimated='LED + IMU, line estimate',
                   fused='LED + IMU' if method == 'led_gyro_tip' else 'IMU timing')[name]
@@ -91,7 +94,7 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
         report = json.loads((comparison/'quality.json').read_text())
         transcript = read_text(text_root, report)
         # Menu order: measured and IMU replays first, then the page, then comparisons.
-        main = [m for m in replays if m in ('observed','fused')]
+        main = [m for m in replays if m in ('traced','observed','fused')]
         modes = main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
         fallback = replays[0] if replays else 'photo'
         fps = report['camera']['actual_hz']
@@ -111,6 +114,9 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 return f"Fused | LED + IMU | {report['fusion']['span_s']:.2f}s"
             if name=='estimated':
                 return 'Estimated | LED + IMU'
+            if name=='traced':
+                info = report.get('traced',{})
+                return f"Traced | pen path on ink {info.get('reached_fraction',0):.0%}"
             if name=='observed':
                 info = report.get('observed',{})
                 ratio = (info.get('imu_check') or {}).get('ratio')

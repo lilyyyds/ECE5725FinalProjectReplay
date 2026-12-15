@@ -24,7 +24,7 @@ def test_imu_pause_and_speed_without_led():
     assert (times>2.).sum()>2*(times<2.).sum()
     assert np.all(np.diff(times.ravel())>=0)
     assert imu_window((t,np.zeros_like(t)),[],4.) is None
-    assert imu_window((t[::40],activity[::40]),[],4.) is None   # 0.4 s gaps
+    assert imu_window((t[::150],activity[::150]),[],4.) is None  # 1.5 s gaps
     hiccup = np.ones(len(t),bool)
     hiccup[300:311] = False                                       # one 0.12 s gap, as in take 019
     assert imu_window((t[hiccup],activity[hiccup]),[],4.) is not None

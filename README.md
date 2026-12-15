@@ -86,6 +86,11 @@ so a result outside 1.5-6 dioptres is not used. The lens is then set to the
 last good scan, saved in `data/camera_focus.json`, or to 2.6 dioptres
 (about 38 cm). Put some writing in view at start for the first scan.
 
+One failed I2C read used to stall for the kernel's 1 s timeout. The IMU
+reader now sets the adapter timeout to 50 ms (`I2C_TIMEOUT` ioctl on
+`/dev/i2c-1`, no root needed), and processing accepts IMU gaps of up to
+1.2 s.
+
 Fused with LED and gyro accepts LED gaps of up to 2 s (moving to the next
 line, the hand hiding the LED) and IMU gaps of up to 0.3 s; the gyro bridges
 them. Before, one gap over 0.25 s (LED) or 0.05 s (IMU) dropped the LED or
@@ -210,6 +215,36 @@ Observed results on takes 004, 009 and 013 are unchanged, and a calibration
 tilt did not explain the offset changes during writing (tilt varied only
 about 10 degrees). The benefit is expected where ink evidence is weak; a real
 calibration take is still needed to confirm it.
+
+### Traced mode (pen path matched onto the ink) - default
+
+Stroke order cannot be guessed from the shape of a letter: people write a T
+cross bar first, stem first, or in one stroke with a small loop. Traced takes
+the order only from what was measured.
+
+The tip path (LED + gyro from Fused at 125 Hz, or the LED alone when Fused
+failed) has the right motion but sits 10-20 px off the ink, about the size
+of the parts of a letter. Giving each ink pixel the time of the nearest tip
+sample therefore swaps neighbouring strokes (the loop of a g before its
+bowl). Traced instead matches the path onto the ink centreline like a
+navigation app matches a GPS track onto roads (a hidden Markov model,
+decoded with Viterbi):
+
+- the pen may only move along the ink, continuously, in the direction the
+  tip moved; leaving the ink or landing elsewhere costs extra;
+- a slow drift between tip and ink (LED yaw, paper pushed by the hand) is
+  removed first;
+- moving faster than writing (bringing the pen in, going to the next word)
+  counts as pen up;
+- with Observed, the video forbids writing ink that is still blank paper,
+  and ink the path reached only long after the video already showed it
+  (the hand leaving) takes the video time.
+
+Checked on takes 017, 019-022 against the video: word order, letters written
+left to right, cursive joins drawn as one stroke, and a word inserted at the
+start of a line at the end (022, "suppose") replays last. Small leftovers
+remain where the LED was hidden. Studio builds Observed by default
+(`--no-observed` skips it); Traced adds about 5-20 s per take on a Mac.
 
 ### Observed mode (video ink timing + LED)
 

@@ -118,9 +118,32 @@ def record_session(read, folder, hz=100., seconds=0., stop=None, label='', sessi
     return meta
 
 
+I2C_TIMEOUT = 0x0702        # linux/i2c-dev.h, argument in units of 10 ms
+
+
+def set_i2c_timeout(bus=1, timeout_ms=50):
+    """Shorten the kernel I2C timeout from 1 s. A failed read then leaves a gap of
+    50 ms in the IMU log instead of a full second. The setting holds for the
+    adapter until reboot; it is skipped where the bus cannot be opened."""
+    import fcntl
+    import os
+    try:
+        fd = os.open(f'/dev/i2c-{bus}', os.O_RDWR)
+    except OSError:
+        return False
+    try:
+        fcntl.ioctl(fd, I2C_TIMEOUT, max(1, timeout_ms // 10))
+        return True
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+
+
 class ISM330Reader:
     """Lazily load Pi libraries, validate chip identity, and retain raw gravity."""
     def __init__(self, address=0x6A):
+        set_i2c_timeout()
         import board
         from adafruit_bus_device.i2c_device import I2CDevice
         from adafruit_lsm6ds import Rate, AccelRange, GyroRange

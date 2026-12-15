@@ -1,0 +1,305 @@
+"""Traced mode: match the measured tip path onto the ink, like map matching a GPS track.
+
+The tip position measured from the LED (and the gyro) has the right motion but
+is off by 10-20 px, the size of the parts of a letter. Giving every ink pixel
+the time of the nearest tip sample therefore mixes up neighbouring strokes
+(the loop of a g before its bowl). Here the pen may only move along the ink
+centreline, continuously, in the direction the tip moved; leaving the ink
+(pen up) and landing elsewhere costs extra. A hidden Markov model with one
+state per centreline pixel plus an "air" state is decoded with Viterbi
+(Newson and Krumm 2009 do the same for GPS on roads). The order then comes
+only from the measurement: a T written as cross bar first, or the stem first,
+or in one stroke with a loop, replays the way it was written.
+
+Inputs are in final-photo coordinates: tip times and positions, the ink mask,
+and optionally the video brackets (each ink pixel was blank at `lower` and
+inked at `upper`).
+"""
+import heapq
+
+import cv2
+import numpy as np
+
+PARAMS = dict(
+    sigma_px=7.,          # tip position error after the slow offset correction
+    radius_px=34.,        # farthest move along the ink between two samples
+    step_px=5.,           # tolerance between ink and tip displacement per step
+    detour_px=8.,         # penalty scale for going round instead of straight
+    pen_up=4.5,           # log cost to lift or land the pen
+    air=-3.2,             # log likelihood of being in the air, per sample
+    early=-6.,            # pen on ink the video shows as still blank
+    late=-2.5,            # pen on ink the video already shows (retracing, or passing over)
+    offset_sigma_s=.8,    # time scale of the slow LED-to-tip offset drift
+    offset_reach_px=22.,  # samples farther than this from ink do not pull the offset
+    rate_hz=50.,          # samples are thinned to this rate
+    write_speed=550.,     # px/s (640 px wide): faster than this is moving in the air
+)
+
+
+def contact_from_speed(t, tip, scale, params=PARAMS):
+    """Pen on paper is slow; sweeping the pen into view or to the next word is fast."""
+    if len(t) < 3:
+        return np.full(len(t), .8)
+    v = np.gradient(tip, t, axis=0)
+    speed = np.linalg.norm(v, axis=1)
+    k = np.ones(5) / 5
+    speed = np.convolve(np.pad(speed, 2, mode='edge'), k, 'valid')
+    limit = params['write_speed'] * scale
+    return np.clip(.9 - .85 * (speed - limit) / limit, .05, .9)
+
+
+def centreline(mask):
+    """1 px wide centreline of the ink, as pixel coordinates (x, y)."""
+    from ..vision.extract_ink import skeletonize
+    skeleton = skeletonize(mask)
+    ys, xs = np.nonzero(skeleton)
+    return np.column_stack([xs, ys]).astype(float), skeleton
+
+
+def neighbours(coords, radius):
+    """For each centreline pixel, every pixel within `radius` along the line and its distance."""
+    index = {(int(x), int(y)): i for i, (x, y) in enumerate(coords)}
+    steps = [(dx, dy, np.hypot(dx, dy)) for dx in (-1, 0, 1) for dy in (-1, 0, 1) if dx or dy]
+    adjacent = [[(index[(int(x) + dx, int(y) + dy)], w) for dx, dy, w in steps
+                 if (int(x) + dx, int(y) + dy) in index] for x, y in coords]
+    lists = []
+    for source in range(len(coords)):
+        best = {source: 0.}
+        heap = [(0., source)]
+        while heap:
+            d, i = heapq.heappop(heap)
+            if d > best.get(i, np.inf):
+                continue
+            for j, w in adjacent[i]:
+                nd = d + w
+                if nd <= radius and nd < best.get(j, np.inf):
+                    best[j] = nd
+                    heapq.heappush(heap, (nd, j))
+        lists.append(best)
+    width = max(len(b) for b in lists)
+    idx = np.full((len(coords), width), -1, np.int32)
+    dist = np.full((len(coords), width), np.inf)
+    for i, best in enumerate(lists):
+        idx[i, :len(best)] = list(best)
+        dist[i, :len(best)] = list(best.values())
+    return idx, dist, adjacent
+
+
+def _path(adjacent, a, b, radius):
+    """Pixels on the shortest centreline path from a to b (inclusive)."""
+    best, parent = {a: 0.}, {a: None}
+    heap = [(0., a)]
+    while heap:
+        d, i = heapq.heappop(heap)
+        if i == b:
+            break
+        if d > best[i]:
+            continue
+        for j, w in adjacent[i]:
+            nd = d + w
+            if nd <= radius + 2 and nd < best.get(j, np.inf):
+                best[j], parent[j] = nd, i
+                heapq.heappush(heap, (nd, j))
+    if b not in parent:
+        return [a, b]
+    out = [b]
+    while out[-1] != a:
+        out.append(parent[out[-1]])
+    return out[::-1]
+
+
+def _smooth(t, values, sigma, rate=50.):
+    """Gaussian sum over time (not normalised), on a uniform grid for speed."""
+    grid = np.arange(t[0], t[-1] + .5 / rate, 1 / rate)
+    binned = np.bincount(np.clip(np.rint((t - t[0]) * rate).astype(int), 0, len(grid) - 1),
+                         weights=values, minlength=len(grid))
+    half = int(3 * sigma * rate)
+    kernel = np.exp(-.5 * (np.arange(-half, half + 1) / (sigma * rate)) ** 2)
+    smooth = np.convolve(binned, kernel, 'same') if len(binned) >= len(kernel) else \
+        np.convolve(np.pad(binned, half), kernel, 'valid')[:len(binned)]
+    return np.interp(t, grid, smooth)
+
+
+def correct_offset(t, tip, coords, shape, params=PARAMS):
+    """Remove the slow drift between tip and ink (LED yaw, paper shift) by local ICP in time."""
+    occupied = np.ones(shape, np.uint8)
+    xs, ys = coords[:, 0].astype(int), coords[:, 1].astype(int)
+    occupied[ys, xs] = 0
+    label_of = np.zeros(shape, np.int32)
+    _, labels = cv2.distanceTransformWithLabels(occupied, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    label_of[ys, xs] = np.arange(len(coords))
+    lookup = np.zeros(labels.max() + 1, np.int32)
+    lookup[labels[ys, xs]] = np.arange(len(coords))
+    h, w = shape
+    scale = w / 640.
+    fixed = tip.copy()
+    for _ in range(3):
+        px = np.clip(np.rint(fixed[:, 0]).astype(int), 0, w - 1)
+        py = np.clip(np.rint(fixed[:, 1]).astype(int), 0, h - 1)
+        nearest = coords[lookup[labels[py, px]]]
+        residual = nearest - fixed
+        d = np.linalg.norm(residual, axis=1)
+        weight = np.exp(-.5 * (d / (params['offset_reach_px'] * scale)) ** 2)
+        weight[d > 2 * params['offset_reach_px'] * scale] = 0
+        wsum = _smooth(t, weight, params['offset_sigma_s'])
+        drift = np.column_stack([_smooth(t, weight * residual[:, a], params['offset_sigma_s'])
+                                 for a in range(2)]) / np.maximum(wsum, 1e-6)[:, None]
+        fixed = fixed + np.where(wsum[:, None] > 1e-3, drift, 0.)
+    return fixed
+
+
+def decode(t, tip, coords, idx, dist, lower=None, upper=None, contact=None, params=PARAMS, scale=1.):
+    """Viterbi over centreline pixels plus air. Returns the state per sample (-1 for air)."""
+    n, s = len(t), len(coords)
+    sigma = params['sigma_px'] * scale
+    valid = idx >= 0
+    safe = np.where(valid, idx, 0)
+    score = np.full(s + 1, -np.inf)
+    score[s] = 0.
+    back = np.zeros((n, s + 1), np.int32)
+    offsets = coords[safe] - coords[:, None, :]          # displacement from i to its neighbour
+    for k in range(n):
+        d2 = np.sum((coords - tip[k]) ** 2, axis=1)
+        emit = -.5 * d2 / sigma ** 2
+        if lower is not None:
+            emit = emit + np.where(np.isfinite(lower) & (t[k] < lower - .1), params['early'], 0.)
+            emit = emit + np.where(np.isfinite(upper) & (t[k] > upper + .3), params['late'], 0.)
+        air = params['air']
+        if contact is not None:
+            # Probability that the pen is on the paper at this sample.
+            emit = emit + np.log(contact[k])
+            air += np.log(1 - contact[k])
+        if k == 0:
+            new = np.r_[emit + score[s] - params['pen_up'], air]
+            back[k] = s
+            score = new
+            continue
+        move = tip[k] - tip[k - 1]
+        gap = max(1., (t[k] - t[k - 1]) / .04)
+        # From i to idx[i, j]; scores are gathered for the destination below.
+        error = np.linalg.norm(offsets - move, axis=2)
+        detour = dist - np.linalg.norm(offsets, axis=2)
+        trans = -(error / (params['step_px'] * scale * gap)) - detour / (params['detour_px'] * scale)
+        trans = np.where(valid, trans, -np.inf)
+        # Push from every source to its neighbours, keeping the best per destination.
+        cand = (score[:s, None] + trans).ravel()
+        dest = safe.ravel()
+        order = np.lexsort((-cand, dest))
+        first = np.r_[True, dest[order][1:] != dest[order][:-1]]
+        best = np.full(s, -np.inf)
+        arg = np.full(s, s, np.int32)
+        chosen = order[first]
+        best[dest[chosen]] = cand[chosen]
+        arg[dest[chosen]] = chosen // idx.shape[1]
+        land = score[s] - params['pen_up']
+        landed = land > best
+        best = np.where(landed, land, best)
+        arg = np.where(landed, s, arg)
+        top = int(np.argmax(score[:s]))
+        lift = score[top] - params['pen_up']
+        new = np.r_[best + emit, max(lift, score[s]) + air]
+        back[k, :s] = arg
+        back[k, s] = top if lift > score[s] else s
+        score = new
+    state = np.empty(n, np.int32)
+    state[-1] = int(np.argmax(score))
+    for k in range(n - 1, 0, -1):
+        state[k - 1] = back[k, state[k]]
+    return np.where(state == s, -1, state)
+
+
+def trace(t, tip, mask, lower=None, upper=None, xy=None, contact=None, params=PARAMS):
+    """Reveal time per ink pixel from a matched pen path. Returns (times, info)."""
+    h, w = mask.shape
+    scale = w / 640.
+    coords, skeleton = centreline(mask)
+    if len(coords) < 5 or len(t) < 5:
+        raise ValueError('Too little ink or tip data to trace')
+    ok = np.isfinite(tip).all(axis=1)
+    t, tip = t[ok], tip[ok]
+    contact = None if contact is None else contact[ok]
+    keep, last = [], -np.inf
+    for k, stamp in enumerate(t):
+        if stamp - last >= .98 / params['rate_hz']:
+            keep.append(k)
+            last = stamp
+    t, tip = t[keep], tip[keep]
+    contact = None if contact is None else contact[keep]
+    fixed = correct_offset(t, tip, coords, mask.shape, params)
+    moving = contact_from_speed(t, fixed, scale, params)
+    contact = moving if contact is None else np.minimum(contact, moving)
+    lo = up = None
+    if lower is not None and xy is not None:
+        at = np.full(mask.shape, -1, np.int64)
+        at[xy[:, 1].astype(int), xy[:, 0].astype(int)] = np.arange(len(xy))
+        k = at[coords[:, 1].astype(int), coords[:, 0].astype(int)]
+        lo = np.where(k >= 0, lower[np.maximum(k, 0)], np.nan)
+        up = np.where(k >= 0, upper[np.maximum(k, 0)], np.nan)
+    idx, dist, adjacent = neighbours(coords, params['radius_px'] * scale)
+    state = decode(t, fixed, coords, idx, dist, lo, up, contact, params, scale)
+    first = np.full(len(coords), np.inf)
+    for k in range(len(t)):
+        a = state[k]
+        if a < 0:
+            continue
+        b = state[k - 1] if k else -1
+        if b < 0:
+            first[a] = min(first[a], t[k])
+            continue
+        path = _path(adjacent, b, a, params['radius_px'] * scale)
+        for j, p in enumerate(path):
+            first[p] = min(first[p], t[k - 1] + (t[k] - t[k - 1]) * j / max(1, len(path) - 1))
+    visited = np.isfinite(first)
+    # Centreline the path never reached keeps the time of its nearest reached neighbour along the line.
+    for _ in range(int(2 * params['radius_px'] * scale)):
+        missing = np.flatnonzero(~np.isfinite(first))
+        if not len(missing):
+            break
+        changed = False
+        for i in missing:
+            near = [first[j] for j, _ in adjacent[i] if np.isfinite(first[j])]
+            if near:
+                first[i] = min(near) + 1e-3
+                changed = True
+        if not changed:
+            break
+    timed = np.isfinite(first)
+    canvas = np.ones(mask.shape, np.uint8)
+    cx, cy = coords[timed, 0].astype(int), coords[timed, 1].astype(int)
+    canvas[cy, cx] = 0
+    if not timed.any():
+        raise ValueError('Matched path never touched the ink')
+    _, labels = cv2.distanceTransformWithLabels(canvas, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL)
+    lookup = np.full(labels.max() + 1, np.inf)
+    lookup[labels[cy, cx]] = first[timed]
+    times = np.where(mask, lookup[labels], np.inf)
+    lifts = int(np.sum((state[1:] < 0) & (state[:-1] >= 0)))
+    info = dict(method='traced_path', samples=int(len(t)), centreline_px=int(len(coords)),
+                reached_fraction=float(visited.mean()), timed_fraction=float(timed.mean()),
+                pen_lifts=lifts, on_ink_fraction=float((state >= 0).mean()),
+                offset_correction_px=float(np.median(np.linalg.norm(fixed - tip, axis=1))),
+                start_s=float(np.min(first[timed])), end_s=float(np.max(first[timed])))
+    return times, info, dict(state=state, coords=coords, tip=fixed, t=t)
+
+
+def global_offset(points, mask, search_px=130):
+    """LED-to-tip offset that puts the most LED samples on the ink centreline."""
+    coords, skeleton = centreline(mask)
+    h, w = mask.shape
+    scale = w / 640.
+    distance = cv2.distanceTransform((~skeleton).astype(np.uint8), cv2.DIST_L2, 5)
+    near = (distance <= 4 * scale).astype(np.float32)
+    points = points[np.isfinite(points).all(axis=1)]
+    best, offset = -1., np.zeros(2)
+    for step, centre, reach in ((6, np.zeros(2), search_px * scale), (2, None, 8 * scale)):
+        centre = offset if centre is None else centre
+        grid = np.arange(-reach, reach + 1e-6, step * scale)
+        for dx in grid:
+            for dy in grid:
+                p = points + centre + (dx, dy)
+                x, y = np.rint(p[:, 0]).astype(int), np.rint(p[:, 1]).astype(int)
+                inside = (x >= 0) & (x < w) & (y >= 0) & (y < h)
+                hits = near[y[inside], x[inside]].sum()
+                if hits > best:
+                    best, offset = hits, centre + (dx, dy)
+    return offset, float(best / max(len(points), 1))

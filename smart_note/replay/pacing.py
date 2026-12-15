@@ -27,7 +27,7 @@ def imu_window(signals,taps,duration):
     t,activity = signals
     valid = (t>=0)&(t<=duration)
     t,activity = t[valid],activity[valid]
-    if len(t)<3 or np.diff(t).max()>.3:              # gaps up to MAX_GAP_S are interpolated
+    if len(t)<3 or np.diff(t).max()>1.2:             # gaps up to MAX_GAP_S are interpolated
         return None
     rate = movement(t,activity)
     bursts = [(t[a],t[b-1]) for a,b in _runs(rate>0) if t[b-1]-t[a]>=.10]

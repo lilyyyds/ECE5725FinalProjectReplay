@@ -680,5 +680,6 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
         np.savez_compressed(out / 'video_timing.npz', reveal_times=playback, duration=duration,
                             observed_times=np.where(mask, reveal, np.inf))
         (out / 'video_timing.json').write_text(json.dumps(report, indent=2))
+    tip_t = None if tip is None else led[np.isfinite(led[:, 1]), 0]
     return reveal, report, dict(t=t, lower=lower, upper=upper, xy=xy, source=source, tip=tip,
-                                mask=mask, led=camera_led)
+                                tip_t=tip_t, mask=mask, led=camera_led)

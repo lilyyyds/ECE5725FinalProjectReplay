@@ -338,21 +338,84 @@ def process(folder, output, ocr='auto', retrack=False, use_led=True, observed=Fa
             report['estimated'] = details
             if report['fusion'].get('method') != 'led_gyro_tip' and 'tip_fallback_reason' not in report['fusion']:
                 report['preferred_mode'] = 'estimated'
+    seen = None
     if observed:
         # Slow on a Pi (minutes per take); off unless asked for.
-        observe(folder, output, report, use_led)
+        seen = observe(folder, output, report, use_led)
+    if led is not None and use_led:
+        traced(folder, output, report, led, ink, offset, seen)
     save_report(output/'quality.json',report)
     return report
+
+
+def traced(folder, output, report, led, ink, offset, seen=None):
+    """Traced mode: the measured pen path matched onto the ink centreline.
+
+    Tip path: LED + gyro from Fused when it succeeded (125 Hz), otherwise the
+    LED alone with the LED-to-tip offset that best fits the ink. With Observed,
+    the video brackets forbid writing ink that is still blank, and its times
+    replace ink the path never reached.
+    """
+    from .replay.trace import trace, global_offset
+    from .replay.observed import compress_pauses
+    from .replay.ink_timing import fill_nearest
+    try:
+        tip_file = output/'fused'/'tip.csv'
+        if report.get('fusion',{}).get('method') == 'led_gyro_tip' and tip_file.exists():
+            rows = np.genfromtxt(tip_file, delimiter=',', names=True)
+            t, tip, source = rows['time_s'], np.column_stack([rows['tip_x'], rows['tip_y']]), 'led_gyro'
+        else:
+            points = seen['led'] if seen is not None else led
+            shift, _ = global_offset(points[:,1:], ink)
+            t, tip, source = points[:,0], points[:,1:] + shift, 'led'
+        brackets = (seen['lower'], seen['upper'], seen['xy']) if seen is not None else (None, None, None)
+        times, info, _ = trace(t, tip, ink, *brackets)
+    except (ValueError, OSError, KeyError, IndexError, cv2.error) as exc:
+        report['traced'] = dict(error=str(exc))
+        return
+    info['tip_source'] = source
+    if seen is not None:
+        # Ink the path never reached, or reached while the video still shows
+        # blank paper, keeps the time the video saw it appear.
+        lower = np.full(ink.shape, -np.inf)
+        upper = np.full(ink.shape, np.inf)
+        ys, xs = seen['xy'][:,1].astype(int), seen['xy'][:,0].astype(int)
+        lower[ys, xs] = np.where(np.isfinite(seen['lower']), seen['lower'], -np.inf)
+        upper[ys, xs] = np.where(np.isfinite(seen['upper']), seen['upper'], np.inf)
+        # Written before the video saw blank paper, or long after it already
+        # saw the ink (the hand passing over it on the way out).
+        wrong = ink & (~np.isfinite(times) | (times < lower - .5) | (times > upper + 1.))
+        times = np.where(wrong, seen['reveal'], times)
+        info['video_replaced_fraction'] = float(wrong.sum() / max(ink.sum(), 1))
+    times, _ = fill_nearest(np.where(ink, times, np.inf), ink, 40.)
+    late = ink & ~np.isfinite(times)
+    info['untimed_fraction'] = float(late.sum() / max(ink.sum(), 1))
+    if late.all():
+        report['traced'] = dict(error='No ink could be timed')
+        return
+    times[late] = np.nanmax(np.where(np.isfinite(times), times, np.nan))
+    out = output/'traced'
+    if out.exists():
+        shutil.rmtree(out)
+    shutil.copytree(output/'image', out)
+    playback, duration = compress_pauses(times, ink)
+    info['playback_s'] = duration
+    np.savez_compressed(out/'video_timing.npz', reveal_times=playback, duration=duration,
+                        measured_times=np.where(ink, times, np.inf))
+    save_report(out/'video_timing.json', info)
+    report['traced'] = info
+    if info['reached_fraction'] >= .3:
+        report['preferred_mode'] = 'traced'
 
 
 def observe(folder, output, report, use_led=True):
     """Observed mode: ink timing from registered video frames, refined by the LED."""
     from .replay.observed import observed_timing
     try:
-        _, info, _ = observed_timing(folder, output, output/'observed', use_led=use_led)
+        reveal, info, extra = observed_timing(folder, output, output/'observed', use_led=use_led)
     except (ValueError, OSError, cv2.error) as exc:
         report['observed'] = dict(error=str(exc))
-        return
+        return None
     report['observed'] = info
     # Prefer it when the paper could be followed through most of the recording
     # and the IMU, an independent sensor, does not contradict its timing.
@@ -360,3 +423,4 @@ def observe(folder, output, report, use_led=True):
     imu_ok = check.get('ratio') is None or check['ratio'] >= .8
     if info['registered_fraction'] >= .6 and info['visible_fraction'] >= .9 and imu_ok:
         report['preferred_mode'] = 'observed'
+    return dict(extra, reveal=reveal)

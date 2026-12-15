@@ -177,7 +177,7 @@ def hold_reference(t, values, cal):
     return grav, bias
 
 
-MAX_GAP_S = .3
+MAX_GAP_S = 1.2     # one failed I2C read used to stall for the 1 s kernel timeout
 
 
 def reconstruct(t, values, cal, preset='current', complementary=True):
