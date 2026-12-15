@@ -1,0 +1,236 @@
+"""Pivot calibration of the LED-to-tip offset.
+
+Procedure (one short recording with --green-led --with-imu): press the tip on
+the paper to make a dot, keep the tip still and rock the pen forward, back,
+left and right for about 3 s, lift straight up, move the hand away, Finish.
+
+The new dot in page_after is the true tip position. Every LED sample while the
+pen pivots gives one offset (tip - LED) in camera pixels. The accelerometer
+gives the pen tilt at the same moment, so the fit can also test whether the
+offset follows the tilt. The tilt term is kept only when it predicts held-out
+samples clearly better than a constant offset.
+"""
+import csv
+import json
+import math
+import time
+from pathlib import Path
+
+import cv2
+import numpy as np
+
+FILE = 'tip_calibration.json'
+REACH_PX = 200.      # LED within this distance of the dot while pivoting (640 px wide frame)
+TRIM_S = .3          # drop the touch-down and lift-off at both ends of the pivot
+PRIOR_SIGMA_PX = 40  # Observed prefers offsets within about this distance of the calibration
+MIN_TILT_DEG = 8.    # rocking range needed before a tilt model is even tried
+GAIN_NEEDED = .8     # tilt model must cut the held-out error to 80 % or less
+
+
+def _gray(path):
+    image = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f'Cannot read {path}')
+    return image.astype(np.float32)
+
+
+def find_dot(before, after):
+    """Centre (x, y) of the single new dark mark in `after`. Raises ValueError otherwise."""
+    scale = before.shape[1] / 640.
+    (dx, dy), _ = cv2.phaseCorrelate(cv2.GaussianBlur(before, (0, 0), 2),
+                                     cv2.GaussianBlur(after, (0, 0), 2))
+    if math.hypot(dx, dy) < 10 * scale:
+        # Pressing the pen can nudge the paper by a pixel or two.
+        after = cv2.warpAffine(after, np.float32([[1, 0, -dx], [0, 1, -dy]]), after.shape[::-1],
+                               borderMode=cv2.BORDER_REPLICATE)
+    darker = cv2.GaussianBlur(before, (0, 0), 1) - cv2.GaussianBlur(after, (0, 0), 1)
+    noise = 1.4826 * np.median(np.abs(darker - np.median(darker)))
+    mask = (darker > max(18., 6 * noise)).astype(np.uint8)
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+    count, labels, stats, _ = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    marks = sorted(range(1, count), key=lambda i: -stats[i, cv2.CC_STAT_AREA])
+    marks = [i for i in marks if stats[i, cv2.CC_STAT_AREA] >= 3]
+    if not marks:
+        raise ValueError('No new dot found: press the tip firmly enough to leave a mark')
+    best = marks[0]
+    size = max(stats[best, cv2.CC_STAT_WIDTH], stats[best, cv2.CC_STAT_HEIGHT])
+    if size > 40 * scale:
+        raise ValueError('The mark is a line, not a dot: keep the tip still while rocking')
+    if len(marks) > 1 and stats[marks[1], cv2.CC_STAT_AREA] > .5 * stats[best, cv2.CC_STAT_AREA]:
+        raise ValueError('More than one new mark: make a single dot on clean paper')
+    ys, xs = np.nonzero(labels == best)
+    weight = darker[ys, xs]
+    return np.array([np.average(xs, weights=weight), np.average(ys, weights=weight)])
+
+
+def read_led(session):
+    """(t_s, x, y) rows on the recording clock; lost samples are dropped."""
+    rows = []
+    with open(Path(session) / 'led.csv', newline='') as stream:
+        for row in csv.DictReader(stream):
+            if row['x_px'] and row['y_px']:
+                rows.append([int(row['timestamp_ns']) / 1e9, float(row['x_px']), float(row['y_px'])])
+    if not rows:
+        raise ValueError('No LED samples: record with --green-led')
+    return np.array(rows)
+
+
+def read_gravity(session, cutoff=2.):
+    """(t_s, unit gravity in the IMU frame) on the recording clock from the raw accelerometer."""
+    from .imu_processing import butter2, filtfilt
+    path = Path(session) / 'imu' / 'imu.csv'
+    if not path.exists():
+        raise ValueError('No IMU data: record with --with-imu')
+    data = np.loadtxt(path, delimiter=',', skiprows=1, ndmin=2)
+    if len(data) < 50:
+        raise ValueError('Too few IMU samples')
+    t = data[:, 0] / 1e9
+    rate = 1 / np.median(np.diff(t))
+    b, a = butter2(min(cutoff, .4 * rate), rate, 'low')
+    acc = filtfilt(b, a, data[:, 1:4])
+    return t, acc / np.linalg.norm(acc, axis=1, keepdims=True)
+
+
+def _basis(up):
+    """Two unit vectors perpendicular to `up`: small tilts are coordinates in this plane."""
+    helper = np.eye(3)[np.argmin(np.abs(up))]
+    e1 = np.cross(up, helper)
+    e1 /= np.linalg.norm(e1)
+    return np.vstack([e1, np.cross(up, e1)])
+
+
+def tilt_features(gravity, up, basis):
+    """Tilt (radians, 2 components) of each gravity vector away from the reference `up`."""
+    return gravity @ basis.T / np.clip(gravity @ up, .5, None)[:, None]
+
+
+def pivot_samples(led, dot, scale=1.):
+    """LED rows of the longest continuous stretch near the dot, without touch-down and lift-off."""
+    near = np.linalg.norm(led[:, 1:] - dot, axis=1) < REACH_PX * scale
+    runs, start = [], None
+    for i in range(len(led)):
+        if start is not None and near[i] and led[i, 0] - led[i - 1, 0] <= .3:
+            continue
+        if start is not None:
+            runs.append((start, i))
+        start = i if near[i] else None
+    if start is not None:
+        runs.append((start, len(led)))
+    rows = led[:0]
+    if runs:
+        a, b = max(runs, key=lambda r: led[r[1] - 1, 0] - led[r[0], 0])
+        rows = led[a:b]
+        rows = rows[(rows[:, 0] >= rows[0, 0] + TRIM_S) & (rows[:, 0] <= rows[-1, 0] - TRIM_S)]
+    if len(rows) < 25 or rows[-1, 0] - rows[0, 0] < 1.5:
+        raise ValueError('Too short a pivot: hold the tip on the dot and rock the pen for about 3 s')
+    return rows
+
+
+def _ridge(X, Y, lam=1e-3):
+    A = np.column_stack([np.ones(len(X)), X])
+    penalty = lam * len(A) * np.diag([0.] + [1.] * X.shape[1])
+    return np.linalg.solve(A.T @ A + penalty, A.T @ Y)
+
+
+def fit(led, gravity_t, gravity, dot, scale=1.):
+    """Fit the offset (tip - LED) as a constant and, if it helps, a linear function of tilt."""
+    rows = pivot_samples(led, dot, scale)
+    if rows[0, 0] < gravity_t[0] or rows[-1, 0] > gravity_t[-1]:
+        raise ValueError('The IMU recording does not cover the pivot')
+    g = np.column_stack([np.interp(rows[:, 0], gravity_t, gravity[:, k]) for k in range(3)])
+    g /= np.linalg.norm(g, axis=1, keepdims=True)
+    up = np.median(g, axis=0)
+    up /= np.linalg.norm(up)
+    basis = _basis(up)
+    X = tilt_features(g, up, basis)
+    offset = dot - rows[:, 1:]
+    # Drop samples where the tip clearly slipped, judged against a robust constant.
+    centre = np.median(offset, axis=0)
+    spread = np.linalg.norm(offset - centre, axis=1)
+    keep = spread <= 3 * np.median(spread) + 3 * scale
+    X, offset, stamps = X[keep], offset[keep], rows[keep, 0]
+    tilt_deg = float(np.degrees(np.arctan(np.linalg.norm(X, axis=1)).max()))
+    block = ((stamps - stamps[0]) / .4).astype(int) % 4
+    const_err, tilt_err = [], []
+    for b in range(4):
+        test = block == b
+        if test.all() or not test.any():
+            continue
+        const_err.append(offset[test] - np.median(offset[~test], axis=0))
+        w = _ridge(X[~test], offset[~test])
+        tilt_err.append(offset[test] - np.column_stack([np.ones(test.sum()), X[test]]) @ w)
+    const_err = float(np.median(np.linalg.norm(np.vstack(const_err), axis=1)))
+    tilt_err = float(np.median(np.linalg.norm(np.vstack(tilt_err), axis=1)))
+    use_tilt = tilt_deg >= MIN_TILT_DEG and tilt_err <= GAIN_NEEDED * const_err
+    w = _ridge(X, offset)
+    return dict(
+        version=1, created_utc=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        image_width=int(round(640 * scale)), dot_px=dot.round(2).tolist(),
+        offset_px=(w[0] if use_tilt else np.median(offset, axis=0)).round(2).tolist(),
+        use_tilt=bool(use_tilt), gain_px_per_rad=w[1:].T.round(3).tolist(),
+        up=up.round(6).tolist(), basis=basis.round(6).tolist(),
+        max_tilt_rad=float(np.linalg.norm(X, axis=1).max()),
+        samples=int(len(offset)), duration_s=float(stamps[-1] - stamps[0]),
+        rocking_deg=round(tilt_deg, 1),
+        heldout_error_px=dict(constant=round(const_err, 2), tilt=round(tilt_err, 2)))
+
+
+def calibrate_session(session):
+    session = Path(session)
+    meta = json.loads((session / 'metadata.json').read_text())
+    before = _gray(session / (meta.get('page_before') or 'page_before.png'))
+    after = _gray(session / (meta.get('page_after') or 'page_after.png'))
+    dot = find_dot(before, after)
+    gt, gravity = read_gravity(session)
+    result = fit(read_led(session), gt, gravity, dot, before.shape[1] / 640.)
+    result['source'] = session.name
+    return result
+
+
+def save(result, path):
+    path = Path(path)
+    temporary = path.with_name(path.name + '.tmp')
+    temporary.write_text(json.dumps(result, indent=2))
+    temporary.replace(path)
+
+
+def load(session):
+    """Calibration stored with the recording, else the one in its parent data folder."""
+    for path in (Path(session) / FILE, Path(session).parent / FILE):
+        if path.is_file():
+            try:
+                result = json.loads(path.read_text())
+            except ValueError:
+                continue
+            if result.get('version') == 1:
+                return result
+    return None
+
+
+def offsets_at(calibration, session, times, origin):
+    """Calibrated offset (tip - LED, camera px) at `times` (s after `origin`, recording clock)."""
+    base = np.asarray(calibration['offset_px'], float)
+    result = np.tile(base, (len(times), 1))
+    if not calibration.get('use_tilt'):
+        return result
+    try:
+        gt, gravity = read_gravity(session)
+    except (ValueError, OSError):
+        return result
+    clock = np.asarray(times) + origin
+    g = np.column_stack([np.interp(clock, gt, gravity[:, k]) for k in range(3)])
+    g /= np.linalg.norm(g, axis=1, keepdims=True)
+    X = tilt_features(g, np.asarray(calibration['up']), np.asarray(calibration['basis']))
+    # Never extrapolate far beyond the tilt seen while calibrating.
+    length = np.linalg.norm(X, axis=1, keepdims=True)
+    X *= np.minimum(1., calibration['max_tilt_rad'] / np.maximum(length, 1e-9))
+    return result + X @ np.asarray(calibration['gain_px_per_rad']).T
+
+
+def summary(result):
+    dx, dy = result['offset_px']
+    err = result['heldout_error_px']
+    tilt = 'used' if result['use_tilt'] else 'not used'
+    return (f"Tip offset ({dx:+.1f}, {dy:+.1f}) px from LED | {result['samples']} samples over "
+            f"{result['duration_s']:.1f} s, rocking {result['rocking_deg']:.0f} deg | held-out error "
+            f"{err['constant']:.1f} px constant, {err['tilt']:.1f} px with tilt ({tilt})")

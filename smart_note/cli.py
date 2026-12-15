@@ -161,6 +161,14 @@ def parser():
                                   'position in dioptres = 1 / distance in metres, e.g. 4 for 25 cm')
         command.add_argument('--exposure', choices=('lock','auto'), default='lock',
                              help='lock exposure and white balance when recording starts (default) or leave auto')
+    studio.add_argument('--calibrate-tip', action='store_true',
+                        help='First record a pivot calibration of the LED-to-tip offset '
+                             '(needs --with-imu --green-led), then continue to normal recording')
+    tipcal = commands.add_parser('calibrate-tip',
+        help='Fit the LED-to-tip offset from a recorded pivot calibration take')
+    tipcal.add_argument('session', type=Path)
+    tipcal.add_argument('--save', type=Path,
+                        help='Where to store it (default: tip_calibration.json next to SESSION)')
     studio.add_argument('--open', type=Path, metavar='SESSION',
                         help='Show an already processed recording (e.g. data/writing_000009) without recording')
     process = commands.add_parser('process-session', help='Analyze and compare a saved fixed-camera session')
@@ -188,6 +196,14 @@ def main(argv=None):
         if args.command == 'studio':
             from .studio import studio
             studio(args)
+        elif args.command == 'calibrate-tip':
+            from . import tip_calibration
+            result = tip_calibration.calibrate_session(args.session)
+            target = args.save or args.session.parent/tip_calibration.FILE
+            tip_calibration.save(result, target)
+            print(json.dumps(result, indent=2))
+            print(tip_calibration.summary(result))
+            print(f'Saved {target}')
         elif args.command == 'process-session':
             from .session import process
             print(json.dumps(process(args.session, args.out, ocr=args.ocr, retrack=args.retrack_led, use_led=not args.no_led,

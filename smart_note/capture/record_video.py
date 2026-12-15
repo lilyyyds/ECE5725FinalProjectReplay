@@ -289,7 +289,7 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                  with_imu=False, address=0x6A, session_id='video_round_01',
                  display_size=(640,480), tracker=None, guided=False, fullscreen=False, controls=None,
                  cal_state=None, green_led=False, filter_preset='current', complementary=True,
-                 focus='auto', exposure='lock'):
+                 focus='auto', exposure='lock', write_hint='Write now'):
     import pygame
     from .record_imu import ISM330Reader, record_session
     if Path(folder).exists():
@@ -482,14 +482,14 @@ def record_video(folder, backend='picamera2', device=0, size=(640,480), fps=30.,
                     status=f'Saved {path.name}'
             if guided:
                 label = 'Hold still...' if finish_at else ('REC | Hands out' if session.count < 8
-                                                          else f'REC {stamp/1e9:.1f}s | Write now')
+                                                          else f'REC {stamp/1e9:.1f}s | {write_hint}')
                 if holding:
                     label = f'Hold still {max(0.,1.-stamp/1e9):.1f}s | Hands out'
                     hidden = False
                 elif imu_result.get('status') in ('error','sensor_error'):
                     label += ' | IMU off'
                 elif imu_result.get('hold_status','ok') != 'ok' and not finish_at:
-                    label = 'Hold failed | Write now (video)'
+                    label = f'Hold failed | {write_hint} (video)'
                 if led:
                     observation = led.detect(frame)
                     led_csv.writerow([stamp,*(observation['point'] or ('','')),observation['status']])

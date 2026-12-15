@@ -228,3 +228,59 @@ def test_open_shows_a_processed_recording_without_recording(tmp_path, monkeypatc
     (session/'results'/'quality.json').write_text('')
     with pytest.raises(ValueError, match='incomplete'):
         studio_module.processed_results(session)
+
+
+def test_calibrate_tip_records_fits_saves_then_continues(tmp_path, monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    from smart_note import studio as studio_module
+    from smart_note.cli import parser
+    from test_tip_calibration import make_session
+    takes, screens, runs = [], [], []
+
+    def record(args, controls, folder, cal_state, hint='Write now'):
+        takes.append((folder, hint))
+        make_session(folder)
+        return dict(latest_photo='page_after.png')
+
+    monkeypatch.setattr(studio_module, '_record', record)
+    monkeypatch.setattr(studio_module, 'choice_screen',
+                        lambda args, controls, lines, labels: screens.append(lines) or 0)
+    monkeypatch.setattr(studio_module, '_run', lambda args, controls, cal_state: runs.append(cal_state))
+    args = parser().parse_args(['studio', '--calibrate-tip', '--with-imu', '--green-led', '--out',
+                                str(tmp_path/'data'/'writing_000001'), '--no-gpio', '--touch-device', 'sdl'])
+    studio_module.studio(args)
+    assert takes[0][0].name.startswith('tipcal_') and takes[0][1] != 'Write now'
+    saved = json.loads((tmp_path/'data'/'tip_calibration.json').read_text())
+    assert saved['source'] == takes[0][0].name
+    assert screens[0][0] == 'Tip calibration saved'
+    assert runs == [{}]
+
+
+def test_calibrate_tip_needs_led_and_imu(tmp_path):
+    from smart_note import studio as studio_module
+    from smart_note.cli import parser
+    args = parser().parse_args(['studio', '--calibrate-tip', '--no-gpio'])
+    with pytest.raises(ValueError, match='--green-led'):
+        studio_module.calibrate_tip(args, None, tmp_path, {})
+
+
+def test_choice_screen_answers_gpio_buttons(monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import pygame as pg
+    from smart_note import studio as studio_module
+    from smart_note.cli import parser
+
+    class Buttons:
+        def __init__(self, pin):
+            self.pin = pin
+
+        def events(self, size):
+            return [pg.event.Event(pg.KEYDOWN, key=0, pin=self.pin)]
+
+    args = parser().parse_args(['studio', '--no-gpio'])
+    lines = ['Tip calibration failed', 'More than one new mark: make a single dot on clean paper']
+    labels = ['Write (17)', 'Again (22)', 'Quit (27)']
+    assert studio_module.choice_screen(args, Buttons(22), lines, labels) == 1
+    assert studio_module.choice_screen(args, Buttons(23), lines, labels) is None

@@ -134,6 +134,48 @@ prints the full error. For a missing board module, install
 For I2C errors check the bus, wiring and address. For gyro or acceleration
 errors keep the pen on a steady surface away from button vibrations.
 
+### Tip calibration (pivot)
+
+The LED sits a few centimetres up the pen, so in the image it is 40-90 px
+away from the tip. A pivot calibration measures that offset directly, the way
+surgical navigation measures a tool tip: hold the tip still and rock the pen.
+
+```bash
+python main.py studio --fullscreen --with-imu --green-led --calibrate-tip
+```
+
+1. Press Start with clean paper in view.
+2. Press the tip down to make one small dot. Keep the tip on the dot.
+3. Rock the pen forward, back, left and right for about 3 s.
+4. Lift straight up, move the hand out of view, press Finish.
+
+The new dot in `page_after` is the true tip position. Each LED sample while
+the pen pivots gives one offset (tip - LED); the accelerometer gives the pen
+tilt at the same moment. The fit keeps a tilt term only if it predicts
+held-out samples at least 20 % better than a constant offset. The screen shows
+the offset and the spread; Again repeats the take, Write continues to normal
+recording. The result is saved as `data/tip_calibration.json`, and every later
+take gets a copy in its own folder. Redo it after moving the camera or the LED.
+
+To fit a take again, or on another computer:
+`python main.py calibrate-tip data/tipcal_YYYYMMDD_HHMMSS`.
+
+Where it is used: Observed votes for the LED-to-tip offset from ink that
+appears near the LED. With a calibration, votes far from the calibrated
+offset count less (Gaussian weight, sigma 40 px) and the calibrated offset is
+used when there are too few votes. The search itself is not narrowed, because
+the offset really changes within a take: as the hand moves across the page
+the pen turns about the vertical, which the accelerometer cannot see.
+Fused aligns the whole LED path to the ink with an affine fit, which already
+absorbs a constant offset, so Fused does not use the calibration.
+
+Measured so far, with the session's own median offset as the calibration:
+Observed results on takes 004, 009 and 013 are unchanged, and a calibration
+25 px off is still pulled back to the right offset. On 013 the accelerometer
+tilt did not explain the offset changes during writing (tilt varied only
+about 10 degrees). The benefit is expected where ink evidence is weak; a real
+calibration take is still needed to confirm it.
+
 ### Observed mode (video ink timing + LED)
 
 Observed is the measured replay: it times each ink pixel by when it appears in

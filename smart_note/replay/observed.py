@@ -263,6 +263,11 @@ def fit_offsets(led, lower, upper, xy, params=PARAMS):
         hist, xe, ye = np.histogram2d(votes[sel, 0], votes[sel, 1], bins=2 * r // 4,
                                       range=[[-r, r], [-r, r]])
         hist = cv2.GaussianBlur(hist.astype(np.float32), (0, 0), 1.5)
+        sigma = params.get('offset_prior_sigma_px')
+        if sigma:
+            # A calibrated offset is the origin here: prefer peaks near it without capping them.
+            cx, cy = (xe[:-1] + xe[1:]) / 2, (ye[:-1] + ye[1:]) / 2
+            hist *= np.exp(-(cx[:, None] ** 2 + cy[None, :] ** 2) / (2 * sigma ** 2))
         j, k = np.unravel_index(np.argmax(hist), hist.shape)
         offsets.append([(xe[j] + xe[j + 1]) / 2, (ye[k] + ye[k + 1]) / 2])
     offsets = np.array(offsets)
@@ -603,7 +608,22 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
         led = led.copy()
         led[:, 1:] -= shifts
     xy = np.column_stack([xs, ys]).astype(float)
+    from .. import tip_calibration
+    camera_led = led
+    calibration = tip_calibration.load(session) if (use_led and led is not None) else None
+    prior = np.zeros(2)
+    if calibration is not None:
+        # A measured offset replaces the wide search: votes may only refine it slightly.
+        origin = int(next(csv.DictReader(open(session / 'frames.csv')))['timestamp_ns']) / 1e9
+        measured = tip_calibration.offsets_at(calibration, session, led[:, 0], origin)
+        measured *= mask.shape[1] / calibration.get('image_width', mask.shape[1])
+        led = led.copy()
+        led[:, 1:] += measured
+        prior = np.median(measured, axis=0)
+        params['offset_prior_sigma_px'] = tip_calibration.PRIOR_SIGMA_PX * mask.shape[1] / 640
     offsets = fit_offsets(led, lower, upper, xy, params) if (use_led and led is not None) else None
+    if offsets is None and calibration is not None:
+        offsets = (np.array([led[0, 0], led[-1, 0]]), np.zeros((2, 2)))
     times, source, tip, reliable = refine_with_led(led, lower, upper, xy, offsets, params)
     strokes = json.loads((src / 'strokes.json').read_text())['strokes']
     activity = read_activity(session, results) if use_imu else None
@@ -637,7 +657,12 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
                   bracket_median_s=float(np.median(width)) if width.size else None,
                   bracket_p90_s=float(np.percentile(width, 90)) if width.size else None,
                   offset_fitted=offsets is not None,
-                  median_offset_px=(np.median(offsets[1], axis=0).round(1).tolist() if offsets else None),
+                  median_offset_px=((prior + np.median(offsets[1], axis=0)).round(1).tolist()
+                                    if offsets else None),
+                  tip_calibration=(None if calibration is None else dict(
+                      source=calibration.get('source'), offset_px=calibration['offset_px'],
+                      use_tilt=calibration['use_tilt'], prior_sigma_px=params['offset_prior_sigma_px'],
+                      median_refinement_px=np.median(offsets[1], axis=0).round(1).tolist())),
                   imu_used=activity is not None,
                   imu_paced_fraction=float(paced.mean()),
                   writing_start_s=float(np.nanmin(reveal[mask][fin])) if fin.any() else None,
@@ -656,4 +681,4 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
                             observed_times=np.where(mask, reveal, np.inf))
         (out / 'video_timing.json').write_text(json.dumps(report, indent=2))
     return reveal, report, dict(t=t, lower=lower, upper=upper, xy=xy, source=source, tip=tip,
-                                mask=mask, led=led)
+                                mask=mask, led=camera_led)
