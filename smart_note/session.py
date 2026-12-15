@@ -438,6 +438,9 @@ def hear(folder, report):
     return sound
 
 
+MIN_HEARD_SHARE = .25   # the mic must hear the pen along this share of its path to be used
+
+
 def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
     """Traced mode: the measured pen path matched onto the ink centreline.
 
@@ -460,16 +463,24 @@ def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
             shift, _ = global_offset(points[:,1:], ink)
             t, tip, source = points[:,0], points[:,1:] + shift, 'led'
         brackets = (seen['lower'], seen['upper'], seen['xy']) if seen is not None else (None, None, None)
-        prior = None
+        prior, heard_share = None, None
         if sound is not None:
             from .audio_contact import contact_from_sound
             prior = contact_from_sound(t, sound)
+            heard_share = float(np.mean(np.nan_to_num(prior) >= .5))
+            # A microphone far from the page hears only a few taps (takes 25-28:
+            # 1-10% of the pen path, against 56-79% with the mic clipped to the
+            # pen). Its silence would then say the pen never wrote, and nearly
+            # all ink would be filled in at once: use it only when it hears the writing.
+            if heard_share < MIN_HEARD_SHARE:
+                prior = None
         times, info, extra = trace(t, tip, ink, *brackets, sound=prior)
     except (ValueError, OSError, KeyError, IndexError, cv2.error) as exc:
         report['traced'] = dict(error=str(exc))
         return
     info['tip_source'] = source
-    info['mic'] = bool(sound is not None and sound['info']['pen_heard'])
+    info['mic'] = prior is not None
+    info['mic_heard_share'] = heard_share
     if seen is not None:
         # Ink the path never reached, or reached while the video still shows
         # blank paper, keeps the time the video saw it appear.

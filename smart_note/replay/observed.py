@@ -73,7 +73,10 @@ def register_frames(frames, after, new_ink, min_cc=.85, min_texture=300, border=
     inner = np.zeros((h, w), bool)
     by, bx = int(h * border), int(w * border)
     inner[by:h - by, bx:w - bx] = True       # ignore objects at the frame edge
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 50, 1e-4)
+    # Stop when the correlation gains less than 1e-3 per step. A tighter stop
+    # (1e-4) took 2-3x longer and moved the estimate by about 0.5 px, the
+    # same as running more iterations: the extra work was not more accurate.
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 50, 1e-3)
     shifts = np.full((len(frames), 2), np.nan)
     page = after.astype(np.float32).copy()
     zone = cv2.dilate(new_ink.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
@@ -562,6 +565,58 @@ class VideoFrames:
         self.cap.release()
 
 
+def active_frames(frames, t, pad_s=.5, keep_tail=6, min_run=3):
+    """Indices of the frames worth scoring: while a hand, pen or board is in
+    view, padded by `pad_s`, plus the last `keep_tail` frames (the clean final
+    page used as the reference). Before the hand comes in, and after it has
+    gone until Finish is pressed, the page only shows what the first and last
+    frames already show; skipping those frames saves a third of the work on a
+    short take (take 28: 259 of 377 frames are active)."""
+    n = len(frames)
+    if n < 2 * keep_tail:
+        return np.arange(n)
+
+    def small(frame):
+        g = _gray(frame)
+        return cv2.resize(g, (g.shape[1] // 4, g.shape[0] // 4), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    first, last = small(frames[0]), small(frames[n - 1])
+    k = np.ones((3, 3), np.uint8)
+
+    def changed(g, ref):
+        g = g / exposure_gain(g, ref)
+        return cv2.morphologyEx((np.abs(g - ref) > 25).astype(np.uint8), cv2.MORPH_OPEN, k).mean()
+
+    busy = np.zeros(n, bool)
+    for i in range(n):
+        g = small(frames[i])
+        # Differs from both ends: something is over the page. Ink alone, or
+        # paper pushed and left there, differs from one end only.
+        busy[i] = changed(g, first) > .01 and changed(g, last) > .01
+    # Ignore single-frame flickers: a run of `min_run` frames starts and ends it.
+    runs = np.convolve(busy, np.ones(min_run), 'valid') >= min_run
+    if not runs.any():
+        return np.arange(n)
+    start = int(np.flatnonzero(runs)[0])
+    end = int(np.flatnonzero(runs)[-1]) + min_run - 1
+    lo = int(np.searchsorted(t, t[start] - pad_s))
+    hi = int(np.searchsorted(t, t[end] + pad_s, side='right'))
+    return np.union1d(np.arange(lo, min(hi, n)), np.arange(n - keep_tail, n))
+
+
+class Subset:
+    """Some of the frames of a video, in order."""
+
+    def __init__(self, frames, index):
+        self.frames, self.index = frames, index
+
+    def __len__(self):
+        return len(self.index)
+
+    def __getitem__(self, j):
+        return self.frames[int(self.index[j])]
+
+
 def video_reference(frames, photo, count=6):
     """Median of the last registered frames, in the photo's exposure."""
     tail = []
@@ -614,8 +669,12 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
     before = cv2.imread(str(results / 'aligned_before.png'), 0).astype(np.float32)
     params = dict(params)
     params['_after_sat'] = saturation_reference(frames)
-    shifts, registered = register_frames(frames, after, mask)
-    aligned = Registered(frames, shifts)
+    used = active_frames(frames, t)
+    t_all, t = t, t[used]
+    shifts, registered = register_frames(Subset(frames, used), after, mask)
+    aligned = Registered(Subset(frames, used), shifts)
+    # Skipped frames hold the nearest scored frame's paper position (for the LED).
+    shifts_all = np.column_stack([np.interp(np.arange(len(t_all)), used, shifts[:, a]) for a in range(2)])
     # Score ink against the video's own last frames (hands out by then): a photo
     # averaged over several frames shows sharp, thin ink lighter than any single frame.
     after = video_reference(aligned, after)
@@ -625,17 +684,40 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
     if led is not None:
         # LED pixels are in camera coordinates; move them onto the paper.
         led = led.copy()
-        led[:, 1:] -= shifts
+        led[:, 1:] -= shifts_all
     xy = np.column_stack([xs, ys]).astype(float)
     from .. import tip_calibration
     camera_led = led
     calibration = tip_calibration.load(session) if (use_led and led is not None) else None
     prior = np.zeros(2)
+    offset_source = None
     if calibration is not None:
-        # A measured offset replaces the wide search: votes may only refine it slightly.
         origin = int(next(csv.DictReader(open(session / 'frames.csv')))['timestamp_ns']) / 1e9
         measured = tip_calibration.offsets_at(calibration, session, led[:, 0], origin)
         measured *= mask.shape[1] / calibration.get('image_width', mask.shape[1])
+        # The offset that puts the LED path on the ink, fitted on this take,
+        # against the calibrated one. In every take so far the fitted offset
+        # put 56-71% of LED samples on the ink and the calibration 0-46% (take
+        # 29: (-48, +82) against (+5, +95), which timed "video" a second early
+        # from the hand landing on the page): keep whichever lands better.
+        from .trace import global_offset
+        seen_led = np.isfinite(led[:, 1])
+        fitted, _ = global_offset(led[seen_led, 1:], mask)
+        dist = cv2.distanceTransform((~mask).astype(np.uint8), cv2.DIST_L2, 5)
+
+        def on_ink(points):
+            p = np.round(points).astype(int)
+            inside = (p[:, 0] >= 0) & (p[:, 0] < mask.shape[1]) & (p[:, 1] >= 0) & (p[:, 1] < mask.shape[0])
+            return float(np.mean(inside & (dist[np.clip(p[:, 1], 0, mask.shape[0] - 1),
+                                               np.clip(p[:, 0], 0, mask.shape[1] - 1)] <= 6)))
+
+        calibrated_fit = on_ink(led[seen_led, 1:] + measured[seen_led])
+        fitted_fit = on_ink(led[seen_led, 1:] + fitted)
+        if fitted_fit > calibrated_fit:
+            measured = np.tile(fitted, (len(led), 1))
+        offset_source = dict(used='fitted' if fitted_fit > calibrated_fit else 'calibration',
+                             fitted_on_ink=round(fitted_fit, 3), calibration_on_ink=round(calibrated_fit, 3))
+        # The chosen offset replaces the wide search: votes may only refine it slightly.
         led = led.copy()
         led[:, 1:] += measured
         prior = np.median(measured, axis=0)
@@ -665,7 +747,8 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
     both = np.isfinite(upper) & np.isfinite(lower)
     width = upper[both] - lower[both]
     report = dict(method='observed_video_led_imu' if activity is not None else 'observed_video_led',
-                  frames=len(t),
+                  frames=len(t_all),
+                  frames_scored=len(t),
                   registered_fraction=registered,
                   max_paper_shift_px=float(np.abs(shifts).max()),
                   timed_fraction=float(np.isfinite(upper).mean()),
@@ -681,7 +764,8 @@ def observed_timing(session, results, out=None, params=PARAMS, use_led=True, use
                   tip_calibration=(None if calibration is None else dict(
                       source=calibration.get('source'), offset_px=calibration['offset_px'],
                       use_tilt=calibration['use_tilt'], prior_sigma_px=params['offset_prior_sigma_px'],
-                      median_refinement_px=np.median(offsets[1], axis=0).round(1).tolist())),
+                      median_refinement_px=np.median(offsets[1], axis=0).round(1).tolist(),
+                      offset=offset_source)),
                   imu_used=activity is not None,
                   imu_paced_fraction=float(paced.mean()),
                   writing_start_s=float(np.nanmin(reveal[mask][fin])) if fin.any() else None,

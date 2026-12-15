@@ -55,9 +55,9 @@ def menu_text(name, report, video=None):
                   + (' + video' if report.get('observed', {}).get('frames') else '')
                   + (' + mic' if traced.get('mic') else '') + ', pen path',
                   observed='video + LED + IMU' if imu else 'video + LED', photo='final page', ocr='recognized text',
-                  image='order guessed from photo', video='old video timing',
+                  image='order guessed from photo', video='LED only, first method, no IMU or mic',
                   estimated='LED + IMU, line estimate',
-                  fused='LED + IMU' if method == 'led_gyro_tip' else 'IMU timing')[name]
+                  fused='LED + IMU, no mic' if method == 'led_gyro_tip' else 'IMU timing')[name]
     star = ' *' if report.get('preferred_mode') == name else ''
     return f'{MENU_SHORT[name]}{star}  -  {detail}'
 
@@ -139,7 +139,8 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 return 'Estimated | LED + IMU'
             if name=='traced':
                 info = report.get('traced',{})
-                return f"Traced | pen path on ink {info.get('reached_fraction',0):.0%}"
+                mic = ' + mic' if info.get('mic') else ''
+                return f"Traced{mic} | pen path on ink {info.get('reached_fraction',0):.0%}"
             if name=='observed':
                 info = report.get('observed',{})
                 ratio = (info.get('imu_check') or {}).get('ratio')

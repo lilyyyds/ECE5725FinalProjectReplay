@@ -299,6 +299,11 @@ lies within 1 s of the nearest heard ink (the light e of "Yeah" passes, the h
 grazed 4 s early does not); other missed ink takes the time of its heard
 neighbours along the line. Ink no heard run came near is marked, and when the
 video has been processed Traced takes the video's time for it instead.
+The microphone is used only when it hears the pen along at least a
+quarter of the pen path. Clipped to the pen it heard 56-79% (takes 24, 29);
+lying farther away it heard only a few taps (1-10%, takes 25-28), and its
+silence then told Traced the pen never wrote, so nearly all ink appeared at
+once. The mode list shows `+ mic` only when it was used.
 Speech falls into the same band (s, sh): do not talk
 while recording. `quality.json` reports the audio under `audio`, and the
 Traced line in the mode list shows `+ mic` when the pen was heard.
@@ -350,6 +355,20 @@ percentile over the take, not the median: in take 23 the hand rested on the
 right of the page for most of the take, and the median there was skin, which
 let the hand pass as page and put the k of "know" at 40 s instead of 26 s.
 Running the video pass again replaces the old `results/observed` folder.
+
+Speed: frames before the hand comes into view and after it has left (until
+Finish) are skipped, apart from the last six frames that show the clean page
+(take 28: 289 of 377 frames scored). Paper registration stops once the
+correlation gains less than 1e-3 per step; the tighter 1e-4 took 2-3x longer
+and moved the estimate by about 0.5 px, the same as running more iterations.
+Together the video pass takes 13.9 s instead of 34 s for take 28 on a Mac; on
+the Pi it took 12 minutes before.
+
+LED-to-tip offset: the offset fitted to the ink on this take (the shift that
+puts the LED path on the ink) is compared with the tip calibration, and the
+one that puts more LED samples on the ink is used. In every take so far the
+fitted offset won (56-71% on the ink against 0-46%); with the calibration,
+take 29 was timed a second early from the hand landing on the page.
 
 Check `observed.registered_fraction` in `quality.json`. Paper tracking works
 best when the page already holds some older writing. On a blank page, tape the
