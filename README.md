@@ -43,13 +43,20 @@ prints a warning and keeps recording.
    Start begins file recording. Skipping CAL estimates gyro bias during the hold.
 2. Write, remove your hand and pen, then tap Finish. Keep the camera and paper
    still until processing starts. Two additional frames confirm the last visible ink.
+   Wait for `Video done - Observed ready` before New. The video pass runs in the
+   background, and a take recorded during it is starved: takes 32 to 36 were, and
+   their camera fell to 12-20 fps (24 otherwise) and the IMU lost about 1 s of
+   samples (none on takes 29 to 31, recorded with the Pi idle).
 3. Playback starts automatically. Tap the mode button (it shows the current mode)
    to open a list and tap the mode you want. Observed (video + LED) and Fused
    (LED + IMU) come first, then Photo and Text, then the comparison modes Image,
    Video and Estimated. A star marks the recommended mode. Switching keeps the same
    point of the replay. Keys 1-7 pick a mode directly.
-   The top row shows actual capture rates. Play, Replay and the speed control
-   affect playback. New starts another recording. Exit closes the application.
+   The top row names the mode and one measure of it. The tags on its right list
+   the sensors: `CAM` camera, `LED` green LED, `IMU`, `MIC` pen microphone; the
+   ones the mode uses are lit, the others grey. Photo and Image show the actual
+   capture rates. Text that would reach the tags loses its last `|` parts. Play,
+   Replay and the speed control affect playback. New starts another recording. Exit closes the application.
    Cancel exits Studio. Preview cancellation creates no recording folder.
    Cancelling during capture retains raw files without creating a replay.
 
@@ -561,7 +568,7 @@ camera. It covers the writing only (Traced's first to last timed ink, else the
 Fused span, padded 0.3 s); the hand moving into place before writing would
 otherwise fill the view.
 
-- Filter: tap the drawing (or press F) to switch the velocity high-pass between
+- Filter: tap the drawing (or press F, as the legend says) to switch the velocity high-pass between
   the one the take was processed with (0.15 Hz by default), 0.075 Hz, 0.30 Hz
   and none. The others are recomputed from the stored low-passed acceleration;
   the recomputed 0.15 Hz path matches the stored one within 0.02 cm.
@@ -582,6 +589,25 @@ be read with any of the filters. A lower cutoff keeps more drift (no high-pass:
 metres on take 24), a higher one removes real strokes, which are slow too. This
 is why the project uses the camera for position and the IMU for timing and
 motion between frames.
+
+Takes 31 to 36 are single letters (A, B, A, C, E, B) and are no better. The
+filter is not the cause. The earlier IMU viewer's own code on these takes gives
+paths 14 to 350 cm across, and the Studio pipeline on that viewer's `B` recording
+draws the B (3.9 x 4.6 cm). The recordings differ:
+
+| | Earlier `B` | Takes 31 to 36 |
+| --- | --- | --- |
+| Moving, still to still | 2.2 s | 3.5 to 8.2 s |
+| Pen rotation in that time | 88 degrees | 220 to 350 degrees |
+| Gravity direction error at the end | 4 degrees | 4 to 32 degrees |
+| IMU gaps over 50 ms | none | about 1 s in 32, 33, 35 and 36 (inside the writing on 36) |
+
+Double integration error grows with the square of the time, and a tilt error
+of a few degrees leaves about 0.5 to 1 m/s^2 of gravity in the acceleration. On
+31 and 34 the pen moved during the hold, so the Pi wrote no `imu_filtered.csv`
+and IMU only is not listed. Fitted to the LED track of the same board with the
+best scale and rotation, the IMU paths of 32, 33, 35 and 36 are off by 17-27% of
+the letter size.
 
 ## Other video replay workflows
 

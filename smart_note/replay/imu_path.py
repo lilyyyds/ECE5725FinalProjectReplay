@@ -207,6 +207,12 @@ class ImuPath:
             lines.append(f'mic heard {self.heard_share:.0%}: not used')
         elif self.sound_checked:
             lines.append('no pen sound recorded')
+        if len(self.filters) > 1:
+            # The Studio top bar holds the sensor tags, so the tap hint lives here.
+            if len(lines) > 1:
+                lines[-1] += '; tap: next filter'
+            else:
+                lines.append('tap: next filter')
         return lines
 
     def advance(self, elapsed):

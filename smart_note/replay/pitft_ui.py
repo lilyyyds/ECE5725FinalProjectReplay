@@ -66,6 +66,50 @@ def menu_text(name, report, video=None):
 MENU_KEYS = '27 up | 23 down | 22 OK | 17 exit'
 
 
+SENSORS = ('CAM', 'LED', 'IMU', 'MIC')
+SENSOR_COLOURS = dict(CAM=(95, 165, 235), LED=(70, 200, 100), IMU=(245, 165, 60), MIC=(200, 130, 235))
+
+
+def sensors_used(name, report, mic=False):
+    """Which of camera, green LED, IMU and pen mic a mode's replay uses."""
+    traced = report.get('traced', {})
+    gyro = {'IMU'} if traced.get('tip_source') == 'led_gyro' else set()
+    used = dict(traced={'CAM', 'LED'} | gyro | ({'MIC'} if traced.get('mic') else set()),
+                observed={'CAM', 'LED'} | ({'IMU'} if report.get('observed', {}).get('imu_used') else set()),
+                fused={'CAM', 'IMU'} | ({'LED'} if report.get('fusion', {}).get('method') == 'led_gyro_tip' else set()),
+                estimated={'CAM', 'LED', 'IMU'}, video={'CAM', 'LED'},
+                image={'CAM'}, photo={'CAM'}, ocr={'CAM'},
+                imu={'IMU'} | ({'MIC'} if mic else set())).get(name, set())
+    return [sensor for sensor in SENSORS if sensor in used]
+
+
+def fit_status(text, fits):
+    """Drop trailing ' | ' parts until the status fits beside the sensor tags."""
+    parts = text.split(' | ')
+    while len(parts) > 1 and not fits(' | '.join(parts)):
+        parts.pop()
+    return ' | '.join(parts)
+
+
+def draw_sensors(screen, font, used, right, top=4):
+    """All four sensors in the top bar, lit when the mode uses them. Returns the left edge."""
+    import pygame
+    x = right
+    for name in reversed(SENSORS):
+        lit = name in used
+        label = font.render(name, True, (18, 22, 30) if lit else (95, 105, 120))
+        box = pygame.Rect(0, top, label.get_width() + 6, label.get_height() + 4)
+        x -= box.width
+        box.x = x
+        if lit:
+            pygame.draw.rect(screen, SENSOR_COLOURS[name], box, border_radius=3)
+        else:
+            pygame.draw.rect(screen, (60, 68, 82), box, 1, border_radius=3)
+        screen.blit(label, (x + 3, top + 2))
+        x -= 3
+    return x
+
+
 def menu_rects(count, width, bottom, top=26, max_h=60):
     """Large tiles over the replay area, two columns when there are more than three
     modes, so a finger hits them; the button rows below stay usable."""
@@ -102,6 +146,7 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
     screen = pygame.display.set_mode(size, pygame.FULLSCREEN if fullscreen else 0)
     pygame.display.set_caption('Original Ink Replay')
     font = pygame.font.Font(None, 18)
+    tag_font = pygame.font.Font(None, 15)
     clock = pygame.time.Clock()
     engine = load_engine(folder, duration, imu=imu) if folder else None
     status = 'Ready' if engine else 'Record or load a photo with the CLI'
@@ -151,8 +196,7 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 return 'Estimated | LED + IMU'
             if name=='traced':
                 info = report.get('traced',{})
-                mic = ' + mic' if info.get('mic') else ''
-                return f"Traced{mic} | pen path on ink {info.get('reached_fraction',0):.0%}"
+                return f"Traced | pen path on ink {info.get('reached_fraction',0):.0%}"
             if name=='observed':
                 info = report.get('observed',{})
                 ratio = (info.get('imu_check') or {}).get('ratio')
@@ -164,8 +208,7 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
                 return 'OCR | Tap OCR to edit'
             if name=='imu':
                 width, height = imu_path.extent
-                return (f'IMU only | {imu_path.filter_name} | {width:.0f}x{height:.0f} cm'
-                        + (' | tap: filter' if len(imu_path.filters) > 1 else ''))
+                return f'IMU only | {imu_path.filter_name} | {width:.0f}x{height:.0f} cm'
             return name.title()+' | '+rates
         engines = {}
         def mode_engine(name):
@@ -400,7 +443,12 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             elif action == 5 and engine:
                 engine.speed = speeds[(speeds.index(engine.speed) + 1) % len(speeds)]
             screen.fill((22, 28, 38))
-            screen.blit(font.render(status, True, (235, 240, 245)), (5, 5))
+            room = width - 5
+            if comparison:
+                mic = modes[selected] == 'imu' and imu_path.contact is not None
+                room = draw_sensors(screen, tag_font, sensors_used(modes[selected], report, mic), width - 4) - 8
+            line = font.render(fit_status(status, lambda text: font.size(text)[0] <= room - 5), True, (235, 240, 245))
+            screen.blit(line, (5, 5), pygame.Rect(0, 0, room - 5, line.get_height()))
             if comparison and modes[selected] == 'ocr':
                 preview = pygame.font.Font(None,25)
                 rows = wrap_rows(transcript,preview,width-20)

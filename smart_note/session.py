@@ -444,7 +444,7 @@ MIN_HEARD_SHARE = .25   # the mic must hear the pen along this share of its path
 def traced(folder, output, report, led, ink, offset, seen=None, sound=None):
     """Traced mode: the measured pen path matched onto the ink centreline.
 
-    Tip path: LED + gyro from Fused when it succeeded (125 Hz), otherwise the
+    Tip path: LED + gyro from Fused when it succeeded (about 100 Hz), otherwise the
     LED alone with the LED-to-tip offset that best fits the ink. With Observed,
     the video brackets forbid writing ink that is still blank, and its times
     replace ink the path never reached. With a microphone recording, hearing

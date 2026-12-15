@@ -107,6 +107,8 @@ def test_tapping_switches_the_high_pass_filter_and_drift_grows_without_it(tmp_pa
     assert grids['no high-pass'] > grids['HP 0.3 Hz'] == 1   # a coarser grid on long drift
     stored_only = ImuPath(circle(tmp_path/'..')[0])           # no acceleration: nothing to recompute
     assert stored_only.filters == [.15]
+    assert engine.legend()[-1] == 'tap: next filter'         # the hint left the Studio top bar
+    assert stored_only.legend() == ['auto plane: table, 0 deg, 1 cm grid']
 
 
 def test_studio_lists_imu_only_and_switches_to_the_photo_from_it(tmp_path, monkeypatch):
@@ -137,3 +139,31 @@ def test_studio_lists_imu_only_and_switches_to_the_photo_from_it(tmp_path, monke
     assert drawn
     assert switched == [1]                                   # the tap on Photo changed nothing
     assert not pygame.get_init()
+
+
+def test_top_bar_tags_show_the_sensors_each_mode_uses(monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    import pygame
+    from smart_note.replay.pitft_ui import SENSOR_COLOURS, draw_sensors, fit_status, sensors_used
+    report = dict(traced=dict(tip_source='led', mic=True), observed=dict(imu_used=True),
+                  fusion=dict(method='image_imu_activity'))
+    assert sensors_used('traced', report) == ['CAM', 'LED', 'MIC']
+    assert sensors_used('traced', dict(traced=dict(tip_source='led_gyro', mic=True))) == ['CAM', 'LED', 'IMU', 'MIC']
+    assert sensors_used('observed', report) == ['CAM', 'LED', 'IMU']
+    assert sensors_used('observed', {}) == ['CAM', 'LED']
+    assert sensors_used('fused', report) == ['CAM', 'IMU']                       # IMU timing only
+    assert sensors_used('fused', dict(fusion=dict(method='led_gyro_tip'))) == ['CAM', 'LED', 'IMU']
+    assert sensors_used('video', report) == ['CAM', 'LED']
+    assert sensors_used('photo', report) == sensors_used('ocr', report) == ['CAM']
+    assert sensors_used('imu', report) == ['IMU'] and sensors_used('imu', report, mic=True) == ['IMU', 'MIC']
+    assert fit_status('Observed | paper 100% | IMU check 1.07', lambda text: len(text) < 25) == 'Observed | paper 100%'
+    assert fit_status('Video done - Observed ready', lambda text: False) == 'Video done - Observed ready'
+    pygame.init()
+    try:
+        bar = pygame.Surface((320, 25))
+        left = draw_sensors(bar, pygame.font.Font(None, 15), ['IMU'], 316)
+        assert 180 < left < 260                                  # about 100 px of tags on the right
+        colours = {tuple(bar.get_at((x, y)))[:3] for x in range(320) for y in range(25)}
+        assert SENSOR_COLOURS['IMU'] in colours and SENSOR_COLOURS['CAM'] not in colours
+    finally:
+        pygame.quit()
