@@ -174,6 +174,16 @@ def parser():
                         help='Where to store it (default: tip_calibration.json next to SESSION)')
     studio.add_argument('--open', type=Path, metavar='SESSION',
                         help='Show an already processed recording (e.g. data/writing_000009) without recording')
+    launcher = commands.add_parser('launcher',
+        help='Wait on the PiTFT; holding a button starts a Studio recording, again after every exit')
+    launcher.add_argument('--pin', type=int, choices=[17, 22, 23, 27], default=17,
+                          help='BCM button to hold (default 17, Start in the Studio preview)')
+    launcher.add_argument('--hold', type=float, default=2., help='Seconds to hold it (default 2)')
+    launcher.add_argument('--fullscreen', action='store_true', help='Waiting screen full screen')
+    launcher.add_argument('--size', nargs=2, type=int, default=[320, 240])
+    launcher.add_argument('--no-screen', action='store_true', help='Draw no waiting screen, only watch the button')
+    launcher.add_argument('studio_args', nargs=argparse.REMAINDER,
+                          help='Studio options after --, default: --fullscreen --green-led --with-imu')
     process = commands.add_parser('process-session', help='Analyze and compare a saved fixed-camera session')
     for command in (studio,process):
         command.add_argument('--ocr', choices=('auto','on','off'),default='auto',
@@ -206,6 +216,9 @@ def main(argv=None):
         if args.command == 'studio':
             from .studio import studio
             studio(args)
+        elif args.command == 'launcher':
+            from .launcher import launch
+            return launch(args)
         elif args.command == 'calibrate-tip':
             from . import tip_calibration
             result = tip_calibration.calibrate_session(args.session)
