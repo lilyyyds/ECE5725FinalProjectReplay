@@ -8,16 +8,18 @@ written. Studio records, processes and replays a take on a 320x240 PiTFT.
 
 ## How it works
 
-Each sensor answers one question, and Traced, the main replay, combines them.
+Each sensor answers one question; Fused, the main replay, combines the camera
+and the IMU.
 
-![Each sensor answers one question; Traced combines them](docs/images/sensors.svg)
+![Each sensor answers one question; Fused combines the camera and the IMU](docs/images/sensors.svg)
 
-The IMU feeds both the tip path and Observed; the microphone feeds only
-Traced, and Observed bounds when Traced may time each stroke. Every
-measurement is brought onto the final photo, and the replay reveals each ink
-pixel at the time the matched pen path reached it:
+Fused needs only the camera and the IMU. The video and the microphone feed the
+dashed modes, listed with `--all-modes`: Observed times ink from the video, and
+Traced adds the pen sound and Observed's time bounds. Every measurement is
+brought onto the final photo, and the replay reveals each ink pixel at the
+time the pen tip reached it:
 
-![Take 36 (ABC): the final photo, the LED moved onto the tip, the gyro filling in between frames, and the Traced timing](docs/images/pipeline_take36.png)
+![Take 36 (ABC): the final photo, the LED moved onto the tip, the gyro filling in between frames, and the Fused timing](docs/images/pipeline_take36.png)
 
 1. **One clock.** Every sample is stamped in seconds after Start; the camera
    lags the IMU by 10-40 ms and the microphone by about 50 ms, less than a stroke.
@@ -28,24 +30,29 @@ pixel at the time the matched pen path reached it:
    fixed offset is fitted so that the most LED samples land on the ink.
 4. **IMU between frames.** A linear map from gyro rates to the LED's pixel
    velocity (lag searched within 150 ms) gives a tip position every 10 ms
-   instead of every 42 ms; the track is then fitted onto the ink near the LED path.
-5. **Map matching (Traced).** The ink is thinned to a 1 px centreline. A hidden
-   Markov model with one state per centreline pixel plus "air" lets the pen move
-   only along the line, in the direction the tip moved, with a cost to lift or
-   land. Pen sound favours the paper, long silence the air, and the video
-   forbids ink before it appeared; Viterbi picks the most likely path.
-6. **Times and strokes.** Each centreline pixel takes the time the path first
-   passed it. A stroke is a run of ink states between two air states, so the
-   order and the pen lifts come out of the decoding.
+   instead of every 42 ms.
+5. **Timing (Fused).** The tip track is fitted onto the ink with one affine
+   transform. A tip sample counts as on the paper when it is close to the ink,
+   is not a fast crossing and no IMU lift candidate says otherwise; each ink
+   pixel takes the time of the nearest such sample, and ink no sample reached
+   takes the nearest drawing time.
+6. **Map matching (Traced, with `--all-modes`).** Traced instead thins the ink
+   to a 1 px centreline and matches the tip path onto it with a hidden Markov
+   model, one state per centreline pixel plus "air": the pen moves only along
+   the line, lifting and landing cost extra, pen sound favours the paper, and
+   the video forbids ink before it appeared. Viterbi picks the most likely
+   path, so the order and the pen lifts come out of the decoding.
 
 ![Traced on take 36: the tip samples, each sample matched to a centreline pixel or to the air, and the decoded states over time](docs/images/traced_take36.png)
 
-The tip samples (1) are 10-20 px off the ink and include moves in the air.
-Viterbi assigns each sample either a centreline pixel or the air (2); a sample
-cannot jump to a neighbouring stroke, because the pen may only move along the
-ink, at most 34 px between two samples, and leaving it costs a pen lift. The
-state over time (3) gives the order, A, B, C, and the pen lifts between them.
-See [Traced](#traced-main-replay) for the details and the known failures.
+In Traced, the tip samples (1) are 10-20 px off the ink and include moves in
+the air. Viterbi assigns each sample either a centreline pixel or the air (2);
+a sample cannot jump to a neighbouring stroke, because the pen may only move
+along the ink, at most 34 px between two samples, and leaving it costs a pen
+lift. The state over time (3) gives the order, A, B, C, and the pen lifts
+between them. See [Traced](#traced-with---all-modes) for the details and the
+known failures.
+
 ## Quick start on the Pi
 
 Use the Pi's existing PiTFT and display setup; this project does not change
@@ -97,7 +104,9 @@ python main.py studio --fullscreen --input-test    # touch and buttons only
    sensors it used: `CAM`, `LED`, `IMU`, `MIC`.
 
 Cancel in the preview creates no folder; cancelling during capture keeps the
-raw files without a replay. Takes go to `data/writing_000001`, `_000002`, ...
+raw files without a replay. When processing fails (`No new ink detected`, `Page
+alignment failed`, ...) or is stopped with 23, Studio shows why and goes back
+to the preview for another take, so CAL does not have to be done again. Takes go to `data/writing_000001`, `_000002`, ...
 (`data/latest.txt` holds the latest), each with its raw files and `results/`.
 
 Camera (Picamera2): Studio requests 640x480 at 30 fps (the Pi delivers about
@@ -221,7 +230,7 @@ it recovers the distance within 0.1 cm. On the six earlier pivot recordings
 2.2-2.6 cm along the IMU's -x axis, five passing both checks. No replay uses
 it yet.
 
-### Fused: LED + gyro tip
+### Fused: LED + gyro tip (main replay)
 
 Fused fits a linear map from the gyro rates to the LED's pixel velocity on
 that take (time shift searched within 150 ms), integrates it between LED fixes
@@ -235,7 +244,7 @@ times, so it shows fit, not accuracy.
 `results/fused/tip.csv`: source 0 is a camera fix, 1 a gyro sample, 2 a
 bridged LED dropout, 3 a break; contact 1 drawing, 0 off ink, -1 unknown.
 
-### Traced (main replay)
+### Traced (with `--all-modes`)
 
 Stroke order cannot be guessed from a letter's shape (a T cross bar first,
 stem first, or in one stroke), so Traced takes it only from the measurement.
