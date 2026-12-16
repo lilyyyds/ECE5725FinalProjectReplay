@@ -10,26 +10,7 @@ written. Studio records, processes and replays a take on a 320x240 PiTFT.
 
 Each sensor answers one question, and Traced, the main replay, combines them.
 
-```mermaid
-flowchart TB
-    cam["<b>Camera + green LED</b><br/>where the tip is, about 24 frames/s"]
-    imu["<b>IMU on the pen</b><br/>about 100 samples/s, motion between frames"]
-    vid["<b>Video of the page</b><br/>when each piece of ink first appears"]
-    mic["<b>Mic on the pen</b><br/>pen on paper or in the air"]
-    tip["<b>Pen tip path</b><br/>LED fixes, plus gyroscope between frames"]
-    obs["<b>Observed</b><br/>ink times from the video;<br/>IMU paces hidden ink and checks the timing"]
-    fused["<b>Fused</b><br/>nearest tip time per ink pixel; no mic"]
-    traced["<b>Traced (main replay)</b><br/>pen path matched onto the ink<br/>with an HMM (Viterbi); mic marks pen down"]
-    cam --> tip
-    imu --> tip
-    imu --> obs
-    vid --> obs
-    tip --> fused
-    tip --> traced
-    obs -- time bounds --> traced
-    mic -- pen down or up --> traced
-    style traced fill:#e8f0fb,stroke:#2f6fd6,stroke-width:2px
-```
+![Each sensor answers one question; Traced combines them](docs/images/sensors.svg)
 
 The IMU feeds both the tip path and Observed; the microphone feeds only
 Traced, and Observed bounds when Traced may time each stroke. Every
