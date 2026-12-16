@@ -282,11 +282,10 @@ remain where the LED was hidden.
 
 Studio shows the replay as soon as Traced is ready (without the video),
 then builds Observed in a background process at low priority. Until it is
-done, with `--all-modes` the mode list shows `Observed - processing video m:ss`
-and that entry cannot be chosen; when it finishes, Observed appears and Traced
-is redone with the video brackets (the next Replay or choice of Traced plays the
-new timing). Without `--all-modes` the status line says `Video done - Traced
-updated` instead. While it runs, the raw video cannot be deleted; the screen after the
+done, the mode list shows `Observed - processing video m:ss` and that entry
+cannot be chosen; when it finishes, Observed appears and Traced is redone
+with the video brackets (the next Replay or choice of Traced plays the new
+timing). While it runs, the raw video cannot be deleted; the screen after the
 replay can stop it (see step 2 of the Studio workflow). A stop that arrives
 while Traced is being rewritten at the end waits for that to finish. On a Mac take 021
 took 11 s to the replay and 29 s more for the video pass; expect a few
@@ -472,11 +471,10 @@ original immediate recording and manual annotation behavior.
 
 
 Replay mode list (after processing or with `--open`). By default it lists
-Traced (the main replay), Photo, Text (OCR) and IMU only. Observed and Fused are
-still built, since Traced uses the LED + IMU tip path and the video brackets, but
-they are not listed, and neither are the earlier methods (Video, Image,
-Estimated). `--all-modes` lists every mode. A take without Traced lists its
-preferred replay in its place. The side keys, top to bottom 27, 23, 22, 17,
+Traced (the main replay), Observed, Fused, Photo, Text (OCR) and IMU only; the
+earlier methods (Video, Image, Estimated) are listed only with `--all-modes`.
+A take with none of Traced, Observed and Fused lists its preferred replay in
+their place. The side keys, top to bottom 27, 23, 22, 17,
 work as up, down, OK and exit:
 
 | Key | List closed | List open |

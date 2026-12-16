@@ -107,7 +107,7 @@ def test_mode_list_puts_imu_fusion_up_front_and_selects_by_touch_and_buttons(tmp
     assert not pygame.get_init()
 
 
-def test_demo_menu_lists_traced_page_text_and_imu_only(tmp_path, monkeypatch):
+def test_demo_menu_lists_the_measured_replays_page_text_and_imu_only(tmp_path, monkeypatch):
     monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
     monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
     import shutil
@@ -123,6 +123,8 @@ def test_demo_menu_lists_traced_page_text_and_imu_only(tmp_path, monkeypatch):
     report = json.loads((results/'quality.json').read_text())
     tap = lambda x, y: pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(x, y))
     pin = lambda p: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)
+    replays = lambda: [m for m in pitft_ui.REPLAY_MODES if (results/m/'strokes.json').exists() and
+                       (m == 'image' or (results/m/'video_timing.npz').exists())]
 
     def listed():
         seen = []
@@ -134,10 +136,14 @@ def test_demo_menu_lists_traced_page_text_and_imu_only(tmp_path, monkeypatch):
         monkeypatch.setattr(pitft_ui, 'menu_text', real)
         return list(dict.fromkeys(seen))
 
-    # No Traced in this take: the preferred replay stands in, the earlier methods are not listed.
-    assert 'traced' not in report and listed() == [report['preferred_mode'], 'photo']
     shutil.copytree(results/'video', results/'traced')
-    assert listed() == ['traced', 'photo']
+    measured = [m for m in ('traced', 'observed', 'fused') if m in replays()]
+    assert len(measured) >= 2 and listed() == measured + ['photo']     # no Video, Image, Estimated
+    for name in measured:
+        shutil.rmtree(results/name)
+    # None of them: the preferred replay stands in, so there is still something to play.
+    left = replays()
+    assert listed() == [report['preferred_mode'] if report['preferred_mode'] in left else left[0], 'photo']
     assert menu_modes(SimpleNamespace(all_modes=True)) is None and not pygame.get_init()
 
 
