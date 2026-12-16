@@ -149,8 +149,8 @@ def parser():
     studio.add_argument('--no-gpio', action='store_true')
     studio.add_argument('--input-test', action='store_true', help='Check touch and GPIO without recording')
     studio.add_argument('--all-modes', action='store_true',
-                        help='List every replay mode, the earlier methods (Video, Image, Estimated) included. '
-                             'Default: Traced, Observed, Fused, Photo, Text and IMU only')
+                        help='List every replay mode (Traced, Observed and the earlier methods too) and run '
+                             'the background video pass. Default: Fused, Photo, Text and IMU only')
     def focus_mode(value):
         value = value.lower()
         if value in ('auto','continuous','off'):
@@ -196,9 +196,10 @@ def parser():
                              help='Read a handwritten line using RapidOCR when installed')
         # Studio builds Observed by default, in the background once the replay is
         # on screen: its video brackets keep Traced honest where the LED is hidden.
-        command.add_argument('--observed', action=argparse.BooleanOptionalAction, default=command is studio,
-                             help='Build the Observed mode from the video (minutes on a Pi). Studio: on by '
-                                  'default, in the background after the replay appears')
+        command.add_argument('--observed', action=argparse.BooleanOptionalAction,
+                             default=None if command is studio else False,
+                             help='Build the Observed mode from the video (minutes on a Pi). Studio: in the '
+                                  'background after the replay appears, by default only with --all-modes')
     led_mode = process.add_mutually_exclusive_group()
     led_mode.add_argument('--no-led',action='store_true',help='Ignore the LED log for an IMU-only comparison')
     led_mode.add_argument('--retrack-led',action='store_true',help='Detect the LED again from saved video')

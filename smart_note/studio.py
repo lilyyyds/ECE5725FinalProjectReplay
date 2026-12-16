@@ -41,6 +41,16 @@ def menu_modes(args):
     return None if getattr(args, 'all_modes', False) else pitft_ui.DEMO_MODES
 
 
+def video_pass(args):
+    """Run the background video pass? --observed / --no-observed decide; by
+    default only when the menu lists a mode that uses it (Observed, Traced)."""
+    asked = getattr(args, 'observed', None)
+    if asked is not None:
+        return bool(asked)
+    menu = menu_modes(args)
+    return menu is None or any(name in menu for name in ('observed', 'traced'))
+
+
 def studio(args):
     from .controls import Controls, check_inputs
     if args.input_test:
@@ -50,7 +60,7 @@ def studio(args):
     try:
         if results is not None:
             # Replay a finished take. New continues into an ordinary recording.
-            if getattr(args,'observed',False):
+            if video_pass(args):
                 start_video_job(results.parent if results.name == 'results' else results, results)
             action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen,
                                   comparison=results, controls=controls, menu=menu_modes(args))
@@ -174,7 +184,7 @@ def _run(args, controls, cal_state=None):
         if report is None or cancelled:
             review_video(folder,args,controls,failure if report is None else 'Processing stopped')
             return
-        if getattr(args,'observed',False):
+        if video_pass(args):
             start_video_job(folder, results)
         action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls,
                               menu=menu_modes(args))

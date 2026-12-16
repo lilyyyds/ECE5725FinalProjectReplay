@@ -27,10 +27,10 @@ def focus_view(engine, frame, paper=False):
 
 
 REPLAY_MODES = ('traced', 'observed', 'fused', 'image', 'video', 'estimated')
-# Studio's default menu: the measured replays (Observed also shows the video
-# pass in progress), the page, its text and the IMU-alone path. The earlier
+# Studio's default menu: Fused, the page, its text and the IMU-alone path.
+# Traced and Observed (which need the background video pass) and the earlier
 # methods (image, video, estimated) are listed only with --all-modes.
-DEMO_MODES = ('traced', 'observed', 'fused', 'photo', 'ocr', 'imu')
+DEMO_MODES = ('fused', 'photo', 'ocr', 'imu')
 # Short names for the mode button, which shows the current choice.
 MENU_SHORT = dict(traced='Traced', observed='Observed', fused='Fused', photo='Photo', ocr='Text',
                   image='Image', video='Video', estimated='Estimated', imu='IMU only')

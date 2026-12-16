@@ -64,6 +64,7 @@ python main.py studio --fullscreen --input-test    # touch and buttons only
 | Command | What it does |
 |---|---|
 | `python main.py studio --fullscreen --green-led --with-imu` | Record a take, process it and replay it |
+| `python main.py studio --fullscreen --green-led --with-imu --all-modes` | The same, with Traced, Observed and every other mode in the menu |
 | `python main.py studio --fullscreen --open data/writing_000029` | Replay a take processed before |
 | `python main.py launcher --fullscreen` | Wait screen: hold button 17 for 2 s to start Studio, again after every exit |
 | `python main.py process-session data/writing_000029 --out data/writing_000029/results_new` | Process a saved take again into a new folder |
@@ -82,14 +83,15 @@ python main.py studio --fullscreen --input-test    # touch and buttons only
 2. Hold the pen still in your writing grip outside the view, press Start and
    wait one second for `Write now`. Write, take hand and pen out of view, press
    Finish, and keep camera and paper still until processing starts.
-3. Traced plays as soon as it is ready (seconds). Observed, the video pass,
-   then runs in a background process at low priority (minutes on a Pi) and
-   redoes Traced with the video bounds; until then the mode list shows
+3. The replay (Fused by default) plays as soon as processing ends (seconds).
+   With `--all-modes` (or `--observed`), Observed, the video pass, then runs
+   in a background process at low priority (minutes on a Pi) and redoes Traced
+   with the video bounds; until then the mode list shows
    `Observed - processing video m:ss`. A take recorded while it runs is
    starved (takes 32 to 36: 12-20 fps instead of 24, about 1 s of IMU lost),
    so when you leave the replay while it runs Studio asks first: Keep (17)
    lets it finish, Stop + delete (22) stops it and deletes only what it wrote.
-   `--no-observed` skips it; `studio --open` restarts a pass that did not finish.
+   `studio --open` restarts a pass that did not finish.
 4. In the replay: Play, Replay, the speed control (0.25x to 4x), New (next
    recording), OCR and Exit. The top bar names the mode and lights the
    sensors it used: `CAM`, `LED`, `IMU`, `MIC`.
@@ -132,17 +134,22 @@ for the overlay, Esc to cancel, number keys pick a mode. Touch comes from
 `PIGAME_TS`, `/dev/input/touchscreen` or a recognised touchscreen, else SDL;
 `--touch-rotation 90`, `0` or `180` and `--touch-device` adjust it.
 
+The menu lists these by default:
+
 | Mode | What it replays | Sensors |
 |---|---|---|
-| **Traced** (default, `*`) | The pen path matched onto the ink: stroke order and pace | Camera, LED, IMU, mic, video |
-| Observed | When each ink pixel first appears in the video, paced by the IMU | Camera, LED, IMU |
-| Fused | Each ink pixel gets the time the LED + IMU tip was nearest | Camera, LED, IMU |
+| **Fused** (default) | Each ink pixel gets the time the LED + IMU tip was nearest | Camera, LED, IMU |
 | Photo / Text | The final photo / the OCR text | Camera |
 | IMU only | The pen path from the IMU alone: the first attempt, for comparison | IMU, mic |
 
-`--all-modes` also lists the earlier methods: Video (ink appears where the
-LED passed), Image (order guessed from the photo) and Estimated (LED + IMU
-line estimate). Switching mode keeps the same point of the replay.
+`--all-modes` lists every mode and runs the background video pass: Traced
+(the pen path matched onto the ink, stroke order and pace; camera, LED, IMU,
+mic and video), Observed (when each ink pixel first appears in the video,
+paced by the IMU) and the earlier methods Video (ink appears where the LED
+passed), Image (order guessed from the photo) and Estimated (LED + IMU line
+estimate). Traced is computed on every take either way. A take without Fused
+lists its preferred replay instead. Switching mode keeps the same point of the
+replay.
 
 ### Hold to record
 
