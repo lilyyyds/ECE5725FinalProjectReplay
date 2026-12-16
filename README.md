@@ -470,26 +470,6 @@ its comparison player. The separate legacy record-video command keeps its
 original immediate recording and manual annotation behavior.
 
 
-### Hold to record
-
-For a demo without a keyboard, start the launcher once from the project folder,
-in the same terminal setup that shows Studio on the PiTFT:
-
-```bash
-python main.py launcher --fullscreen
-```
-
-The PiTFT then says to hold button 17 (Start in the Studio preview). Holding it
-for 2 s starts `studio --fullscreen --green-led --with-imu`; when Studio exits,
-the launcher shows the same screen again. The button must be let go between two
-starts, so the press that leaves Studio does not start it again. The launcher
-releases the GPIO pin and the display before Studio starts. `--pin` and `--hold`
-change the button and the time; Studio options go after `--`, for example
-`python main.py launcher --fullscreen -- --fullscreen --with-imu`. On a computer
-without the buttons, hold Space or Enter on the waiting screen. Esc or Q on the
-waiting screen, or Ctrl+C in the terminal, ends the launcher; `--no-screen`
-watches the button without drawing anything.
-
 Replay mode list (after processing or with `--open`). By default it lists
 Traced (the main replay), Observed, Fused, Photo, Text (OCR) and IMU only; the
 earlier methods (Video, Image, Estimated) are listed only with `--all-modes`.
