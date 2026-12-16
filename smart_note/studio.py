@@ -182,8 +182,11 @@ def _run(args, controls, cal_state=None):
         finally:
             pygame.quit()
         if report is None or cancelled:
-            review_video(folder,args,controls,failure if report is None else 'Processing stopped')
-            return
+            # Back to the preview for another take, not out of Studio: CAL lives
+            # only in memory and would otherwise have to be done again.
+            review_video(folder,args,controls,failure if report is None else 'Processing stopped',new=True)
+            folder = None
+            continue
         if video_pass(args):
             start_video_job(folder, results)
         action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls,

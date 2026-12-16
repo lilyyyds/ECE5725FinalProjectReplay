@@ -232,3 +232,32 @@ def test_open_shows_a_processed_recording_without_recording(tmp_path, monkeypatc
     with pytest.raises(ValueError, match='incomplete'):
         studio_module.processed_results(session)
 
+
+
+def test_a_failed_take_returns_to_the_preview_with_the_same_calibration(tmp_path, monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    from types import SimpleNamespace
+    from smart_note import studio
+    takes, messages = [], []
+
+    def record(args, controls, folder, cal_state):
+        takes.append((folder, cal_state))
+        if len(takes) == 1:
+            cal_state['bias'] = 'from CAL'              # what CAL leaves in memory
+            folder.mkdir(parents=True)
+            return dict(latest_photo='photo.png')
+        return {}                                       # the next take: cancelled in the preview
+
+    def fail(*args, **kwargs):
+        raise ValueError('No new ink detected')
+
+    monkeypatch.setattr(studio, '_record', record)
+    monkeypatch.setattr(studio, 'process', fail)
+    monkeypatch.setattr(studio, 'review_video', lambda folder, args, controls, message='', **kw: messages.append(message))
+    controls = SimpleNamespace(events=lambda size: [])
+    args = SimpleNamespace(out=tmp_path/'writing_000001', size=[320, 240], fullscreen=False, ocr='off')
+    studio._run(args, controls)
+    assert messages == ['No new ink detected', 'Capture cancelled']
+    assert len(takes) == 2 and takes[1][0] != takes[0][0]          # a new folder for the retry
+    assert takes[1][1] is takes[0][1] and takes[1][1]['bias'] == 'from CAL'
