@@ -174,6 +174,12 @@ def parser():
                         help='Where to store it (default: tip_calibration.json next to SESSION)')
     studio.add_argument('--open', type=Path, metavar='SESSION',
                         help='Show an already processed recording (e.g. data/writing_000009) without recording')
+    imutip = commands.add_parser('imu-tip',
+        help='Where the IMU sits relative to the pen tip, from the IMU alone: hold the tip on a point and circle the pen')
+    imutip.add_argument('--seconds', type=float, default=6., help='Seconds of circling (default 6)')
+    imutip.add_argument('--address', type=lambda s: int(s, 0), choices=[0x6A, 0x6B], default=0x6A)
+    imutip.add_argument('--out', type=Path, help='Recording folder (default data/imutip_YYYYMMDD_HHMMSS)')
+    imutip.add_argument('--refit', type=Path, metavar='FOLDER', help='Fit a saved imu-tip recording again')
     launcher = commands.add_parser('launcher',
         help='Wait on the PiTFT; holding a button starts a Studio recording, again after every exit')
     launcher.add_argument('--pin', type=int, choices=[17, 22, 23, 27], default=17,
@@ -216,6 +222,21 @@ def main(argv=None):
         if args.command == 'studio':
             from .studio import studio
             studio(args)
+        elif args.command == 'imu-tip':
+            from . import imu_tip
+            if args.refit:
+                result = imu_tip.calibrate_folder(args.refit)
+                imu_tip.save(result, args.refit/imu_tip.FILE)
+            else:
+                from .capture.record_imu import ISM330Reader
+                sensor = ISM330Reader(args.address)
+                try:
+                    result = imu_tip.record(args, sensor.read)
+                finally:
+                    sensor.close()
+            print(json.dumps(result, indent=2))
+            print(imu_tip.summary(result))
+            return 0 if result['ok'] else 1
         elif args.command == 'launcher':
             from .launcher import launch
             return launch(args)

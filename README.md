@@ -68,6 +68,7 @@ python main.py studio --fullscreen --input-test    # touch and buttons only
 | `python main.py launcher --fullscreen` | Wait screen: hold button 17 for 2 s to start Studio, again after every exit |
 | `python main.py process-session data/writing_000029 --out data/writing_000029/results_new` | Process a saved take again into a new folder |
 | `python -m smart_note process-video data/writing_000029` | Add Observed (and Traced with the video) to a processed take |
+| `python main.py imu-tip` | Where the IMU sits relative to the tip, from the IMU alone (hold the tip, circle the pen) |
 
 ## Studio
 
@@ -190,6 +191,28 @@ rock the pen, take it away; saved in `data/tip_calibration.json`, raw data in
 `data/tipcal_*`, refit with `python main.py calibrate-tip`). In every take so
 far the offset fitted to the ink won: 56-71% of the LED samples on the ink
 against 0-46%.
+
+### IMU relative to the tip
+
+`python main.py imu-tip` measures where the IMU sits relative to the pen
+tip from the IMU alone, with no camera or LED. Put the tip on one point and
+keep it there; hold still for 1 s (the gyro bias), then circle the top of the
+pen around the tip for 6 s while the terminal counts down. The IMU then moves
+on a sphere around the tip, and the accelerometer reads
+`dw x r + w x (w x r) + g`: the gyro rate `w` and its change `dw` times the
+tip-to-IMU vector `r`, plus gravity. Gravity is carried with the gyro within
+half-second windows, so `r` and one gravity vector per window come out of
+one least-squares fit.
+
+The fit is repeated on each half of the circling; the halves must agree
+within 25% and the circling signal must exceed what the fit leaves
+unexplained, otherwise the result says why it is not reliable. A good result
+is saved in the recording folder and as `data/imu_tip.json`;
+`--refit FOLDER` fits a recording again. On simulated circling, slow or fast,
+it recovers the distance within 0.1 cm. On the six earlier pivot recordings
+(the tip on a dot, using only the stretch the LED showed on the dot) it gives
+2.2-2.6 cm along the IMU's -x axis, five passing both checks. No replay uses
+it yet.
 
 ### Fused: LED + gyro tip
 
