@@ -27,6 +27,10 @@ def focus_view(engine, frame, paper=False):
 
 
 REPLAY_MODES = ('traced', 'observed', 'fused', 'image', 'video', 'estimated')
+# Studio's default menu: the main replay, the page, its text and the IMU-alone
+# path. Observed and Fused are still built (Traced uses the tip path and the
+# video brackets), only not listed; --all-modes lists every mode.
+DEMO_MODES = ('traced', 'photo', 'ocr', 'imu')
 # Short names for the mode button, which shows the current choice.
 MENU_SHORT = dict(traced='Traced', observed='Observed', fused='Fused', photo='Photo', ocr='Text',
                   image='Image', video='Video', estimated='Estimated', imu='IMU only')
@@ -135,7 +139,10 @@ def start_comparison(engine):
 
 
 def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
-        camera_backend='picamera2', address=0x6A, session_id='session_01', duration=5., imu=None, comparison=None, controls=None):
+        camera_backend='picamera2', address=0x6A, session_id='session_01', duration=5., imu=None, comparison=None, controls=None,
+        menu=None):
+    """menu: the modes to list (e.g. DEMO_MODES); None lists every mode. When none of
+    the listed replays exists, the preferred replay is listed instead."""
     import pygame
     from .transcript import edit, read_text, transcript_root, wrap_rows
     from ..pipeline import load_engine, build
@@ -171,18 +178,24 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             main = [m for m in replays if m in ('traced','observed','fused')]
             if video_note(video) and 'observed' not in main:
                 main.insert(1 if 'traced' in main else 0, 'observed')   # shown as processing
-            return replays, (main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
-                             + (['imu'] if imu_path else []))
+            modes = (main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
+                     + (['imu'] if imu_path else []))
+            if menu is not None:
+                modes = [m for m in modes if m in menu]
+                if replays and not any(m in replays for m in modes):
+                    best = report.get('preferred_mode')
+                    modes.insert(0, best if best in replays else replays[0])
+            return replays, modes
         report = json.loads((comparison/'quality.json').read_text())
         transcript = read_text(text_root, report)
         replays, modes = mode_list()
-        fallback = replays[0] if replays else 'photo'
+        fallback = next((m for m in modes if m in replays), 'photo')
         fps = report['camera']['actual_hz']
         hz = report.get('imu', {}).get('actual_hz')
         rates = f'{fps:.1f} fps'
         if hz is not None:
             rates += f' | {hz:.1f} Hz'
-        if 'fused' not in modes and report.get('imu_status') not in ('disabled', None):
+        if 'fused' not in replays and report.get('imu_status') not in ('disabled', None):
             rates += ' | No fusion'
         preferred = report.get('preferred_mode',fallback)
         selected = modes.index(preferred if preferred in modes else fallback)
@@ -245,8 +258,9 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             if name != current:
                 del engines[name]          # the next choice or Replay loads the new timing
         stale.add(current)
-        status = ('Video done - Observed ready' if 'observed' in replays
-                  else 'Video processing failed')
+        status = ('Video processing failed' if 'observed' not in replays
+                  else 'Video done - Observed ready' if 'observed' in modes
+                  else 'Video done - Traced updated')
 
     stale = set()
 

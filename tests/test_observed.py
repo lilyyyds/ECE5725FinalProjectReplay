@@ -107,6 +107,40 @@ def test_mode_list_puts_imu_fusion_up_front_and_selects_by_touch_and_buttons(tmp
     assert not pygame.get_init()
 
 
+def test_demo_menu_lists_traced_page_text_and_imu_only(tmp_path, monkeypatch):
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import shutil
+    import pygame
+    from types import SimpleNamespace
+    from smart_note.replay import pitft_ui
+    from smart_note.session import process
+    from smart_note.studio import menu_modes
+    from smart_note.tracking.demo import make_ink_demo
+    make_ink_demo(tmp_path/'demo')
+    results = tmp_path/'results'
+    process(tmp_path/'demo'/'capture', results, ocr='off', observed=True)
+    report = json.loads((results/'quality.json').read_text())
+    tap = lambda x, y: pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(x, y))
+    pin = lambda p: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)
+
+    def listed():
+        seen = []
+        real = pitft_ui.menu_text
+        monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report, video=None: seen.append(name) or real(name, report, video))
+        batches = iter([[tap(50, 190)], [], [pin(17)]])            # open the list, draw it, exit
+        monkeypatch.setattr(pygame.event, 'get', lambda: next(batches))
+        pitft_ui.run(comparison=results, menu=menu_modes(SimpleNamespace(all_modes=False)))
+        monkeypatch.setattr(pitft_ui, 'menu_text', real)
+        return list(dict.fromkeys(seen))
+
+    # No Traced in this take: the preferred replay stands in, the earlier methods are not listed.
+    assert 'traced' not in report and listed() == [report['preferred_mode'], 'photo']
+    shutil.copytree(results/'video', results/'traced')
+    assert listed() == ['traced', 'photo']
+    assert menu_modes(SimpleNamespace(all_modes=True)) is None and not pygame.get_init()
+
+
 def test_side_keys_move_through_the_mode_list_and_exit(tmp_path, monkeypatch):
     monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
     monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')

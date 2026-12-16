@@ -36,6 +36,11 @@ def processed_results(path):
     raise ValueError(f'No processed results in {path}; run Studio or process-session first')
 
 
+def menu_modes(args):
+    """Modes the replay menu lists: the demo set unless --all-modes."""
+    return None if getattr(args, 'all_modes', False) else pitft_ui.DEMO_MODES
+
+
 def studio(args):
     from .controls import Controls, check_inputs
     if args.input_test:
@@ -48,7 +53,7 @@ def studio(args):
             if getattr(args,'observed',False):
                 start_video_job(results.parent if results.name == 'results' else results, results)
             action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen,
-                                  comparison=results, controls=controls)
+                                  comparison=results, controls=controls, menu=menu_modes(args))
             if action != 'new':
                 return
             # A video pass still running would starve the next recording.
@@ -171,7 +176,8 @@ def _run(args, controls, cal_state=None):
             return
         if getattr(args,'observed',False):
             start_video_job(folder, results)
-        action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls)
+        action = pitft_ui.run(size=tuple(args.size), fullscreen=args.fullscreen, comparison=results, controls=controls,
+                              menu=menu_modes(args))
         review_video(folder,args,controls,new=action == 'new')
         if action != 'new':
             return

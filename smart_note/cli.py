@@ -148,6 +148,9 @@ def parser():
     studio.add_argument('--touch-rotation', type=int, choices=[0,90,180,270], default=270)
     studio.add_argument('--no-gpio', action='store_true')
     studio.add_argument('--input-test', action='store_true', help='Check touch and GPIO without recording')
+    studio.add_argument('--all-modes', action='store_true',
+                        help='List every replay mode, earlier methods included (Observed, Fused, Video, ...). '
+                             'Default: Traced, Photo, Text and IMU only')
     def focus_mode(value):
         value = value.lower()
         if value in ('auto','continuous','off'):
