@@ -186,3 +186,28 @@ def test_imu_only_integrates_from_the_first_ink_not_from_the_hand_moving_in(tmp_
     assert np.ptp(engine.xy, 0).max() < 3
     whole = positions(engine._all_t, engine._linear, 0.)[engine._keep]
     assert np.ptp(whole[:, 0]) > 15
+
+
+def test_a_take_with_only_imu_data_opens_on_imu_only(tmp_path, monkeypatch):
+    """A standalone IMU recording (no camera): no photo or text to list, and the
+    stated writing window replaces Traced's or Fused's."""
+    monkeypatch.setenv('SDL_VIDEODRIVER', 'dummy')
+    monkeypatch.setenv('SDL_AUDIODRIVER', 'dummy')
+    import json
+    import pygame
+    from smart_note.replay import pitft_ui
+    circle(tmp_path)
+    report = dict(preferred_mode='imu', writing_window_s=[1., 2.], sync=dict(first_imu_minus_camera_ms=0.),
+                  imu=dict(actual_hz=100.))
+    (tmp_path/'quality.json').write_text(json.dumps(report))
+    assert writing_window(report) == (1., 2.)
+    assert load_path(tmp_path/'imu_filtered.csv', report)[0][-1] == pytest.approx(1.4, abs=.02)   # 0.9..2.3 s
+    seen = []
+    real = pitft_ui.menu_text
+    monkeypatch.setattr(pitft_ui, 'menu_text', lambda name, report, video=None: seen.append(name) or real(name, report, video))
+    tap = lambda x, y: pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(x, y))
+    pin = lambda p: pygame.event.Event(pygame.KEYDOWN, key=pygame.K_UNKNOWN, pin=p)
+    batches = iter([[], [tap(50, 190)], [], [pin(17)]])
+    monkeypatch.setattr(pygame.event, 'get', lambda: next(batches))
+    pitft_ui.run(comparison=tmp_path, menu=pitft_ui.DEMO_MODES)
+    assert list(dict.fromkeys(seen)) == ['imu'] and not pygame.get_init()

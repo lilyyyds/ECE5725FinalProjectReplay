@@ -326,6 +326,11 @@ with the gyro alone). The error grows with the square of the time, and the
 words take 3.2-10.5 s with 154-340 degrees of pen rotation. This is why the
 project uses the camera for position and the IMU for motion between frames.
 
+A standalone IMU recording can be opened the same way: a take folder with
+`results/imu_filtered.csv` and a `quality.json` that states `writing_window_s`
+(no camera, so `sync` is 0) lists only IMU only. The earlier `B` is packed so,
+as take 001 on the Pi.
+
 ### OCR
 
 With RapidOCR installed (`requirements-ocr.txt`), Studio reads the new ink

@@ -38,8 +38,12 @@ GRID_STEPS_CM = (1., 5., 10., 50., 100., 500., 1000., 5000., 10000.)
 
 
 def writing_window(report):
-    """Seconds on the camera clock from the first to the last ink written: Traced's
-    timed ink, else the Fused span. None when neither was measured."""
+    """Seconds on the camera clock from the first to the last ink written: the
+    stated window of a recording without a camera, else Traced's timed ink, else
+    the Fused span. None when none of them was measured."""
+    stated = report.get('writing_window_s')
+    if stated is not None:
+        return float(stated[0]), float(stated[1])
     traced = report.get('traced') or {}
     if traced.get('start_s') is not None and traced.get('end_s') is not None:
         return float(traced['start_s']), float(traced['end_s'])

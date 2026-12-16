@@ -178,8 +178,9 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
             main = [m for m in replays if m in ('traced','observed','fused')]
             if video_note(video) and 'observed' not in main:
                 main.insert(1 if 'traced' in main else 0, 'observed')   # shown as processing
-            modes = (main + ['photo'] + (['ocr'] if transcript else []) + [m for m in replays if m not in main]
-                     + (['imu'] if imu_path else []))
+            # Photo and Text show a replay's page: a take with only IMU data has none.
+            page = (['photo'] + (['ocr'] if transcript else [])) if replays else []
+            modes = main + page + [m for m in replays if m not in main] + (['imu'] if imu_path else [])
             if menu is not None:
                 modes = [m for m in modes if m in menu]
                 if replays and not any(m in replays for m in modes):
@@ -189,12 +190,12 @@ def run(folder=None, data_root='data', size=(320, 240), fullscreen=False,
         report = json.loads((comparison/'quality.json').read_text())
         transcript = read_text(text_root, report)
         replays, modes = mode_list()
-        fallback = next((m for m in modes if m in replays), 'photo')
-        fps = report['camera']['actual_hz']
+        if not modes:
+            raise ValueError(f'Nothing to replay in {comparison}')
+        fallback = next((m for m in modes if m in replays), modes[0])
+        fps = report.get('camera', {}).get('actual_hz')
         hz = report.get('imu', {}).get('actual_hz')
-        rates = f'{fps:.1f} fps'
-        if hz is not None:
-            rates += f' | {hz:.1f} Hz'
+        rates = ' | '.join(([f'{fps:.1f} fps'] if fps is not None else []) + ([f'{hz:.1f} Hz'] if hz is not None else []))
         if 'fused' not in replays and report.get('imu_status') not in ('disabled', None):
             rates += ' | No fusion'
         preferred = report.get('preferred_mode',fallback)
